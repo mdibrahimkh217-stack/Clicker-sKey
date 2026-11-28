@@ -1,44 +1,80 @@
-[Uploading README.md…]()
-# ClickersKey
+# Clicker's Key
 
-A mouse-driven globe for your most-used keys, for Windows.
+**Hold right-click, flick, release.** Your few most-used keys, one flick away from the mouse.
 
-Hold the right mouse button, flick toward a slot, release to fire it.
+Clicker's Key is a small mouse-driven key launcher. Hold the right mouse button and a globe
+appears under the cursor. Flick toward a slot and release to fire it. Release in the middle
+to cancel. It is not a keyboard replacement: it keeps the handful of keys you reach for all
+day (F11, Esc, Enter, Alt+Tab...) under your hand, and leaves the rest to the real keyboard.
 
 ## Features
 
-- One gesture: hold the right button, flick toward a slot, release to fire it, or release in the middle to cancel.
-- Keys, shortcuts, custom commands and recorded clicks.
-- Clipboard history in slots.
-- Stairs for more pages, and the wheel to rotate actions.
-- Globe size follows mouse or touchpad.
-- Colours, transparency, textures and themes.
-- Turn on/off by key, the middle button, or Left+Right.
+- **One gesture:** hold, flick, release. The directions never move, so your hand learns them.
+- **Keys, shortcuts and commands:** record a key stroke, run your own command, or use a recorded click.
+- **Clipboard history:** slots can paste your last copied items.
+- **More than six actions?** Hit the stairs slot for the next page, or turn the mouse wheel to rotate the actions.
+- **Mouse or touchpad:** the globe size follows the device you are using.
+- **Your look:** colours, transparency, textures and ready-made themes; import and export your settings.
+- **Always at hand:** turn it on or off with a key (default F9), the middle button, or Left+Right together.
+- Lives in the system tray; starts quietly at login without opening any window.
+
+## Platforms
+
+- **Linux** (X11, e.g. Linux Mint Cinnamon): `.deb` package.
+- **Windows:** installer / executable.
 
 ## Install
 
-Download `ClickersKey-Setup.exe` from the Releases page and run it.
+**Linux:** double-click the `.deb` file, or run `sudo apt install ./clickerskey_<version>_all.deb`.
+Then start "Clicker's Key" from your menu.
 
-## Run from source
+**Windows:** run the downloaded installer / executable.
 
-```bat
-pip install -r requirements.txt
-python clickerskey.py
+## Build from source (Linux)
+
+```
+./build.sh
 ```
 
-## Build
+This produces `clickerskey_<version>_all.deb` from `clickerskey.py`.
+Requires: `python3`, `python3-pyqt5`, `python3-xlib`, `python3-gi`, `gir1.2-atspi-2.0`, `at-spi2-core`.
 
-```bat
-build.bat
-```
+## License
 
-This creates `dist\ClickersKey\ClickersKey.exe`, and `Output\ClickersKey-Setup.exe` if [Inno Setup](https://jrsoftware.org/isinfo.php) is installed.
+Clicker's Key is free software, released under the **GNU General Public License v3.0**.
+You may use, study, share and modify it under the terms of that license; the full text is in
+the [LICENSE](LICENSE) file.
 
-## Notes
+    Copyright (C) 2026 Ibrahim
 
-- Settings are saved in `%APPDATA%\ClickersKey\config.json`.
-- Settings can be moved to another PC with Export settings / Import settings in the app.
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
 
-## Author
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+    GNU General Public License for more details.
 
-Ibrahim
+    You should have received a copy of the GNU General Public License
+    along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+Buying a build from the itch.io page pays for the convenience (ready-made packages, updates,
+support). The source code is always free to get from the repository below.
+
+## Source code
+
+The complete source for every released version is available at:
+**https://github.com/mdibrahimkh217-stack/Clicker-sKey**
+
+## Third-party components
+
+Clicker's Key is built on free software: Python, Qt through PyQt5 (GPL v3), python-xlib (LGPL)
+and PyGObject (LGPL) on Linux. Their sources and licenses are available from their own projects.
+The Windows build bundles Python and PyQt5; their license texts and sources are available from
+the projects' websites.
+
+## Support
+
+Questions or bugs: **https://github.com/mdibrahimkh217-stack/Clicker-sKey/issues**
