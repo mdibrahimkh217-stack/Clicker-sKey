@@ -6,9 +6,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - run: choco install innosetup -y --no-progress
-      - run: .\build.bat
-        shell: cmd
+        with:
+          python-version: "3.12"
+      - name: Build
+        shell: pwsh
+        run: |
+          $f = Get-ChildItem -Recurse -Filter build.bat | Select-Object -First 1
+          if (-not $f) { Get-ChildItem -Recurse -Name | Select-Object -First 60; throw "build.bat not found in the repo" }
+          $env:PATH += ";C:\Program Files (x86)\Inno Setup 6"
+          Set-Location $f.DirectoryName
+          cmd /c build.bat
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
       - uses: actions/upload-artifact@v4
-        with: { name: ClickersKey-Setup, path: Output/ClickersKey-Setup.exe }
+        with:
+          name: ClickersKey-Setup
+          path: "**/Output/ClickersKey-Setup.exe"
