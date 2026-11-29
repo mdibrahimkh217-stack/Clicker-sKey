@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Ibrahim
 """
-ClickersKey (Linux, X11 only).
+ClickersKey (Windows).
 
 Hold right-click ~250 ms -> globe appears around the cursor.
 Move toward an action -> its banana comes to the front.
@@ -14,16 +12,13 @@ More than 6 actions: stairs switches. Rest the cursor on one briefly to change p
 
 Run with no arguments: opens the settings window and a tray icon.
 Run with --hidden: tray icon only (used at login).
-Settings live in ~/.config/clickerskey/config.json
+Settings live in %APPDATA%\\ClickersKey\\config.json
 """
 import glob
 import json
 import math
 import os
 import re
-import select
-import struct
-import shlex
 import signal
 import subprocess
 import sys
@@ -41,10 +36,8 @@ from PyQt5.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QAct
                              QSpinBox, QHBoxLayout, QVBoxLayout, QFormLayout, QGridLayout,
                              QMessageBox, QGroupBox, QTabWidget, QColorDialog, QSlider, QCheckBox,
                              QDialog, QRadioButton, QButtonGroup, QFileDialog, QInputDialog,
-                             QScrollArea, QTextBrowser)
-from Xlib import X, XK, display as xdisplay
-from Xlib.ext import xtest, xinput
-from Xlib.protocol import event as xevent
+                             QScrollArea)
+import winbackend as wb
 
 # ---------------------------------------------------------------- settings
 HOLD_MS = 250      # hold time before the globe appears
@@ -92,7 +85,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.38.6"
+APP_VERSION = "0.38.0"
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
 _tex_cache = {}
 
@@ -255,401 +248,81 @@ class Model:
         self.rot = 0
 
 
-# ------------------------------------------------------------- X11 window helpers
-def _xprop(d, win, name):
-    try:
-        p = win.get_full_property(d.intern_atom(name), X.AnyPropertyType)
-        return p.value if p is not None else None
-    except Exception:
-        return None
-
-
-def _xints(d, win, name):
-    v = _xprop(d, win, name)
-    try:
-        return [int(i) for i in v] if v is not None else []
-    except Exception:
-        return []
-
-
-def x_clients(d, root):
-    """Application windows, top-most first."""
-    ids = _xints(d, root, "_NET_CLIENT_LIST_STACKING") or _xints(d, root, "_NET_CLIENT_LIST")
-    return [d.create_resource_object("window", i) for i in reversed(ids)]
-
-
-def x_class(w):
-    try:
-        c = w.get_wm_class()
-    except Exception:
-        c = None
-    return c[1] if c else ""
-
-
-def x_title(d, w):
-    v = _xprop(d, w, "_NET_WM_NAME")
-    if v:
-        try:
-            return bytes(v).decode("utf-8", "replace")
-        except Exception:
-            pass
-    try:
-        return w.get_wm_name() or ""
-    except Exception:
-        return ""
-
-
-def x_pid(d, w):
-    v = _xints(d, w, "_NET_WM_PID")
-    return v[0] if v else 0
-
-
-def x_hidden(d, w):
-    return d.intern_atom("_NET_WM_STATE_HIDDEN") in _xints(d, w, "_NET_WM_STATE")
-
-
-def x_rect(d, root, w):
-    """Window rectangle in screen coordinates, title bar and borders included."""
-    try:
-        t = root.translate_coords(w.id, 0, 0)
-        g = w.get_geometry()
-        ext = (_xints(d, w, "_NET_FRAME_EXTENTS") + [0, 0, 0, 0])[:4]   # left right top bottom
-        return (t.x - ext[0], t.y - ext[2], g.width + ext[0] + ext[1], g.height + ext[2] + ext[3])
-    except Exception:
-        return None
-
-
-def x_window_at(d, root, x, y):
-    for w in x_clients(d, root):
-        if x_hidden(d, w):
-            continue
-        r = x_rect(d, root, w)
-        if r and r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3]:
-            return w
-    return None
-
-
-def x_active(d, root):
-    v = _xints(d, root, "_NET_ACTIVE_WINDOW")
-    return v[0] if v else 0
-
-
-def x_activate(d, root, w):
-    try:
-        ev = xevent.ClientMessage(window=w, client_type=d.intern_atom("_NET_ACTIVE_WINDOW"),
-                                  data=(32, [1, X.CurrentTime, 0, 0, 0]))
-        root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
-        d.sync()
-    except Exception:
-        pass
-
-
-def cmdline_of(pid):
-    try:
-        with open("/proc/%d/cmdline" % pid, "rb") as f:
-            parts = [x.decode("utf-8", "replace") for x in f.read().split(b"\0") if x]
-        return " ".join(shlex.quote(x) for x in parts)
-    except Exception:
-        return ""
-
-
+# ------------------------------------------------------------- recorded-click helpers
 def describe_click(spec):
     btn = {1: "Left", 2: "Middle"}.get(spec.get("button"), "Left")
     ctl = spec.get("ctl")
     if ctl:
-        return "press the %s \"%s\" in %s" % (ctl.get("role") or "control",
+        role = (ctl.get("role") or "control")
+        if role.endswith("Control"):
+            role = role[:-7]
+        return "press the %s \"%s\" in %s" % (role.lower() or "control",
                                               ctl.get("name") or "(no name)",
                                               ctl.get("app") or spec.get("cls") or "the program")
     return "%s%s click in %s" % ("Double " if spec.get("double") else "", btn if not spec.get("double") else btn.lower(),
                                  spec.get("cls") or "the desktop")
 
 
-# ------------------------------------------------------------- AT-SPI (accessibility) helpers
-# AT-SPI lets us ask a program "which control is under this point?" and later find that
-# control again by its role and name, wherever it has moved to.
-_ATSPI = None
-_ATSPI_LOCK = threading.Lock()
-_CLICK_ACTIONS = ("click", "press", "activate", "invoke", "toggle", "jump", "open", "select")
-
-
-def atspi():
-    global _ATSPI
-    with _ATSPI_LOCK:
-        if _ATSPI is None:
-            try:
-                import gi
-                gi.require_version("Atspi", "2.0")
-                from gi.repository import Atspi
-                Atspi.init()
-                _ATSPI = Atspi
-            except Exception:
-                _ATSPI = False
-    return _ATSPI or None
-
-
-def atspi_enable():
-    """Asks toolkits (GTK, Qt) to switch their accessibility bridge on. Not persistent."""
-    try:
-        subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus",
-                        "--object-path", "/org/a11y/bus", "--method",
-                        "org.freedesktop.DBus.Properties.Set", "org.a11y.Status",
-                        "IsEnabled", "<true>"], timeout=1.5,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
-        pass
-
-
-def _a_rect(A, acc):
-    try:
-        comp = acc.get_component_iface()
-        if comp is None:
-            return None
-        r = comp.get_extents(A.CoordType.SCREEN)
-        return (r.x, r.y, r.width, r.height)
-    except Exception:
-        return None
-
-
-def _a_showing(A, acc):
-    try:
-        return acc.get_state_set().contains(A.StateType.SHOWING)
-    except Exception:
-        return False
-
-
-def _a_name(acc):
-    try:
-        return acc.get_name() or ""
-    except Exception:
-        return ""
-
-
-def _a_role(acc):
-    try:
-        return acc.get_role_name() or ""
-    except Exception:
-        return ""
-
-
-def _a_children(acc):
-    try:
-        n = acc.get_child_count()
-    except Exception:
-        return
-    for i in range(min(n, 400)):
-        try:
-            c = acc.get_child_at_index(i)
-        except Exception:
-            c = None
-        if c is not None:
-            yield i, c
-
-
-def _a_click_action(acc):
-    """Index of a click-like action of this control, or None."""
-    try:
-        act = acc.get_action_iface()
-        if act is None:
-            return None
-        names = [(act.get_action_name(i) or "").lower() for i in range(act.get_n_actions())]
-    except Exception:
-        return None
-    for want in _CLICK_ACTIONS:
-        if want in names:
-            return names.index(want)
-    return None
-
-
-def atspi_at(x, y, win_title=""):
-    """The control under screen point (x, y) as a spec dict, or None when the program
-    does not expose it."""
-    A = atspi()
-    if A is None:
-        return None
-    try:
-        desk = A.get_desktop(0)
-    except Exception:
-        return None
-    cands = []
-    for _, app in _a_children(desk):
-        for j, win in _a_children(app):
-            r = _a_rect(A, win)
-            if r and r[2] > 0 and r[3] > 0 and r[0] <= x < r[0] + r[2] and \
-                    r[1] <= y < r[1] + r[3] and _a_showing(A, win):
-                cands.append((app, win, r))
-    if not cands:
-        return None
-    pick = [c for c in cands if win_title and _a_name(c[1]) == win_title]
-    app, win, _ = pick[0] if pick else min(cands, key=lambda c: c[2][2] * c[2][3])
-    node = win
-    for _ in range(60):                              # go down to the deepest control there
-        try:
-            comp = node.get_component_iface()
-            child = comp.get_accessible_at_point(x, y, A.CoordType.SCREEN) if comp else None
-        except Exception:
-            child = None
-        if child is None or child == node:
-            break
-        node = child
-    # a label inside a button is not the thing to press: climb to the one that can be clicked
-    target = node
-    probe = node
-    for _ in range(8):
-        if probe == win:
-            break
-        if _a_click_action(probe) is not None:
-            target = probe
-            break
-        try:
-            probe = probe.get_parent()
-        except Exception:
-            break
-        if probe is None:
-            break
-    if target == win:
-        return None
-    chain, path = [], []
-    cur = target
-    for _ in range(40):
-        try:
-            par = cur.get_parent()
-            path.insert(0, cur.get_index_in_parent())
-        except Exception:
-            break
-        if par is None or par == win:
-            break
-        chain.insert(0, [_a_role(par), _a_name(par)])
-        cur = par
-    return {"app": _a_name(app), "win": _a_name(win), "role": _a_role(target),
-            "name": _a_name(target), "chain": chain[-8:], "path": path}
-
-
-def atspi_find(ctl, budget=1.5):
-    """Finds a recorded control again. Returns (node, status): status 'ok', 'noapp'
-    (the program is not visible to AT-SPI at all) or 'nocontrol'."""
-    A = atspi()
-    if A is None:
-        return None, "noapp"
-    try:
-        desk = A.get_desktop(0)
-    except Exception:
-        return None, "noapp"
-    wins = []
-    for _, app in _a_children(desk):
-        if _a_name(app) != ctl.get("app"):
-            continue
-        for _, win in _a_children(app):
-            if _a_showing(A, win):
-                wins.append(win)
-    if not wins:
-        return None, "noapp"
-    wins.sort(key=lambda w: 0 if _a_name(w) == ctl.get("win") else 1)
-    want_chain = [tuple(c) for c in ctl.get("chain", [])]
-    want_path = list(ctl.get("path", []))
-    t_end = time.monotonic() + budget
-    best, best_score, seen = None, -1, 0
-    for win in wins[:6]:
-        stack = [(win, [], [])]
-        while stack and seen < 8000 and time.monotonic() < t_end:
-            node, chain, path = stack.pop()
-            seen += 1
-            if node is not win:
-                if _a_role(node) == ctl.get("role") and _a_name(node) == ctl.get("name") and \
-                        (ctl.get("name") or path == want_path) and _a_showing(A, node):
-                    sc = 0
-                    for a, b in zip(reversed(chain), reversed(want_chain)):
-                        if tuple(a) == b:
-                            sc += 1
-                        else:
-                            break
-                    if path == want_path:
-                        sc += 100
-                    if sc > best_score:
-                        best, best_score = node, sc
-            for i, c in _a_children(node):
-                if _a_showing(A, c):
-                    stack.append((c, chain + [(_a_role(node), _a_name(node))], path + [i]))
-        if best is not None and _a_name(win) == ctl.get("win"):
-            break
-    return (best, "ok") if best is not None else (None, "nocontrol")
+def first_token(cmd):
+    """The program part of a command line: "C:\\Program Files\\App\\app.exe" -x  ->  C:\\...\\app.exe"""
+    cmd = (cmd or "").strip()
+    if cmd.startswith('"'):
+        return cmd[1:].split('"')[0]
+    return cmd.split(None, 1)[0] if cmd else ""
 
 
 # ------------------------------------------------------------- key sending
 class Sender:
-    def __init__(self):
-        self.d = xdisplay.Display()
-
     def find_window(self, cls, title):
-        d = self.d
-        root = d.screen().root
-        cands = [w for w in x_clients(d, root) if x_class(w) == cls and not x_hidden(d, w)]
+        """Window of the program `cls` (e.g. chrome.exe): the active one, else the one with the
+        recorded title, else the top-most. Minimised windows count too (they get restored)."""
+        cands = [w for w in wb.win_clients() if wb.win_exe(w) == cls.lower()]
         if not cands:
             return None
-        act = x_active(d, root)
+        act = wb.win_active()
         for w in cands:
-            if w.id == act:
+            if w == act:
                 return w
         for w in cands:
-            if title and x_title(d, w) == title:
+            if title and wb.win_title(w) == title:
                 return w
         return cands[0]
 
     def pointer_click(self, x, y, btn, double):
-        d = self.d
-        root = d.screen().root
-        q = root.query_pointer()
-        old = (q.root_x, q.root_y)
-        xtest.fake_input(d, X.MotionNotify, 0, X.CurrentTime, X.NONE, int(x), int(y))
-        d.sync()
-        time.sleep(0.03)
-        for _ in range(2 if double else 1):
-            xtest.fake_input(d, X.ButtonPress, btn)
-            xtest.fake_input(d, X.ButtonRelease, btn)
-            d.sync()
-            time.sleep(0.05)
-        xtest.fake_input(d, X.MotionNotify, 0, X.CurrentTime, X.NONE, old[0], old[1])
-        d.sync()
+        wb.click_at(x, y, btn, double)
 
     def raise_app(self, spec):
         w = self.find_window(spec.get("cls", ""), spec.get("title", "")) if spec.get("cls") else None
         if w is not None:
-            x_activate(self.d, self.d.screen().root, w)
+            wb.win_activate(w)
             time.sleep(0.12)
         return w
 
     def click(self, spec):
-        """Replays a recorded click. A recorded control (AT-SPI) is found again by name and
+        """Replays a recorded click. A recorded control (UI Automation) is found again by name and
         role, wherever it is now. Otherwise the click goes to the same place relative to the
         window's nearest corner."""
-        d = self.d
-        root = d.screen().root
         btn = 2 if spec.get("button") == 2 else 1
         ctl = spec.get("ctl")
         if ctl:
-            atspi_enable()
-            node, status = atspi_find(ctl)
+            node, status = wb.uia_find(ctl)
             if node is not None:
                 if btn == 1 and not spec.get("double"):
-                    i = _a_click_action(node)
-                    if i is not None:
-                        try:
-                            node.get_action_iface().do_action(i)
-                            return
-                        except Exception:
-                            pass
-                r = _a_rect(atspi(), node)
+                    if wb.uia_do(node):
+                        return
+                r = wb.uia_rect(node)
                 if r and r[2] > 0 and r[3] > 0:
                     self.raise_app(spec)
                     self.pointer_click(r[0] + r[2] // 2, r[1] + r[3] // 2, btn, spec.get("double"))
                 return
             if status == "nocontrol":
                 return                      # the program is open but the control is not there
-            # status "noapp": accessibility does not see the program; use the position below
+            # status "noapp": UI Automation does not see the program; use the position below
         if spec.get("cls"):
             w = self.raise_app(spec)
             if w is None:
                 return                      # that app is not open: nothing to click
-            r = x_rect(d, root, w)
+            r = wb.win_rect(w)
             if r is None:
                 return
             x = r[0] + spec["dx"] if spec.get("ax", "L") == "L" else r[0] + r[2] + spec["dx"]
@@ -663,22 +336,17 @@ class Sender:
             if action.startswith("clip:"):
                 paste_clip(self, clip_number(action))    # paste Clipboard n
             elif action.startswith("cmd:"):
-                subprocess.Popen(action[4:], shell=True)
+                try:
+                    subprocess.Popen(action[4:], shell=True, creationflags=0x08000000)  # no console window
+                except Exception:
+                    pass
             elif action.startswith("click:"):
                 try:
                     self.click(json.loads(action[6:]))
                 except Exception:
                     pass
             return
-        codes = []
-        for name in action:
-            ks = XK.string_to_keysym(name)
-            codes.append(self.d.keysym_to_keycode(ks))
-        for c in codes:
-            xtest.fake_input(self.d, X.KeyPress, c)
-        for c in reversed(codes):
-            xtest.fake_input(self.d, X.KeyRelease, c)
-        self.d.sync()
+        wb.send_keys(list(action))
 
 
 # --------------------------------------------- which device pressed the button
@@ -697,6 +365,14 @@ def classify_device(name, props):
     return "mouse"
 
 
+def _dpi_factor():
+    """Windows display scaling (125 % -> 1.25) so the globe keeps the same physical size."""
+    try:
+        return max(1.0, min(3.0, QApplication.primaryScreen().logicalDotsPerInch() / 96.0))
+    except Exception:
+        return 1.0
+
+
 def scale_for(kind):
     """Globe scale (1.0 = 100 %) for a detected device kind and the chosen mode."""
     if POINTER_MODE == "mouse":
@@ -705,7 +381,7 @@ def scale_for(kind):
         pct = SIZE_TOUCH
     else:
         pct = SIZE_TOUCH if kind == "touchpad" else SIZE_MOUSE
-    return max(0.5, min(3.0, pct / 100.0))
+    return max(0.5, min(4.5, pct / 100.0 * _dpi_factor()))
 
 
 def inner_for(kind):
@@ -734,8 +410,9 @@ def cut_for(inner):
 
 # --------------------------------------------- global right-button watching
 class Grabber(QObject):
-    """Watches the right button on its own X connection. Stopping it closes the
-    connection, which hands right-click back to the system completely."""
+    """Watches the activation button through the global mouse hook and swallows it, so the
+    program under the pointer never sees the press. A quick tap is handed back as a normal
+    click. Stopping it gives the button back to the system completely."""
     pressed = pyqtSignal(int, int)
     tap = pyqtSignal()
     released = pyqtSignal(int, int)
@@ -744,142 +421,59 @@ class Grabber(QObject):
 
     def __init__(self):
         super().__init__()
-        self.rpipe, self.wpipe = os.pipe()
         self.button = ACT_BUTTON
-        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.t0 = 0.0
+        self.held = False
+        self.wheeled = False
 
     def start(self):
-        self.thread.start()
+        h = wb.hub()
+        h.add(self.on_event)
+        h.add_device_listener(self.on_device)
 
     def stop(self):
-        try:
-            os.write(self.wpipe, b"x")
-        except OSError:
-            pass
-        self.thread.join(1.5)
-        for fd in (self.rpipe, self.wpipe):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+        h = wb.hub()
+        h.remove(self.on_event)
+        h.remove_device_listener(self.on_device)
+        self.held = False
 
-    def run(self):
-        d = xdisplay.Display()
-        root = d.screen().root
-        mask = X.ButtonPressMask | X.ButtonReleaseMask
+    def on_device(self, btn, kind):
+        if btn == self.button:
+            self.device.emit(kind)
 
-        def grab():
-            root.grab_button(self.button, X.AnyModifier, True, mask,
-                             X.GrabModeAsync, X.GrabModeAsync, X.NONE, X.NONE)
-            d.sync()
-
-        def ungrab():
-            root.ungrab_button(self.button, X.AnyModifier)
-            d.sync()
-
-        # XInput2 raw events tell us WHICH device sent the press (mouse / touchpad).
-        # Raw events are not affected by the grab below. If anything fails here,
-        # the app simply treats every press as coming from a mouse.
-        xi_opcode = None
-        dev_kind = {}
-
-        def build_map():
-            m = {}
-            try:
-                for dev in xinput.query_device(root, xinput.AllDevices).devices:
-                    if dev.use in (xinput.SlavePointer, xinput.FloatingSlave):
-                        try:
-                            props = {d.get_atom_name(a).lower() for a in
-                                     xinput.list_device_properties(root, dev.deviceid).atoms}
-                        except Exception:
-                            props = set()
-                        # our own replayed clicks come from the XTEST device: ignore those
-                        m[dev.deviceid] = (None if "xtest" in (dev.name or "").lower()
-                                           else classify_device(dev.name, props))
-            except Exception:
-                pass
-            return m
-
-        try:
-            xinput.query_version(d)
-            xi_opcode = d.query_extension("XInputExtension").major_opcode
-            xinput.select_events(root, [(xinput.AllMasterDevices,
-                                         xinput.RawButtonPressMask)])
-            d.sync()
-            dev_kind = build_map()
-        except Exception:
-            xi_opcode = None
-
-        def reinject(n=1):
-            """Gives normal right-clicks back to the system."""
-            ungrab()
-            for _ in range(n):
-                xtest.fake_input(d, X.ButtonPress, self.button)
-                xtest.fake_input(d, X.ButtonRelease, self.button)
-                d.sync()
-                time.sleep(0.05)
-            grab()
-
-        grab()
-        t0 = 0.0
-        wheeled = False
-        while True:
-            ready, _, _ = select.select([d.fileno(), self.rpipe], [], [])
-            if self.rpipe in ready:
-                break
-            while d.pending_events():
-                e = d.next_event()
-                try:
-                    if xi_opcode is not None and e.type == 35:
-                        try:
-                            if e.extension == xi_opcode and e.evtype == xinput.RawButtonPress:
-                                raw = bytes(e.data)
-                                _, _, detail, src = struct.unpack_from("<HIIH", raw, 0)
-                                if detail == self.button:
-                                    if src not in dev_kind:
-                                        dev_kind = build_map()
-                                    kind = dev_kind.get(src, "mouse")
-                                if kind is not None:
-                                    self.device.emit(kind)
-                        except Exception:
-                            pass
-                        continue
-                    if e.type == X.ButtonPress and e.detail == self.button:
-                        t0 = time.monotonic()
-                        wheeled = False
-                        self.pressed.emit(e.root_x, e.root_y)
-                    elif e.type == X.ButtonPress and e.detail in (4, 5):
-                        # wheel notch while the button is held (down = clockwise)
-                        wheeled = True
-                        self.wheel.emit(-1 if e.detail == 4 else 1)
-                    elif e.type == X.ButtonRelease and e.detail == self.button:
-                        if not wheeled and time.monotonic() - t0 < HOLD_MS / 1000.0:
-                            # quick tap: give the normal click back to the system
-                            self.tap.emit()
-                            reinject(1)
-                        else:
-                            self.released.emit(e.root_x, e.root_y)
-                except Exception:
-                    # never let one odd event kill the watcher; make sure the grab is back
-                    try:
-                        grab()
-                    except Exception:
-                        pass
-        try:
-            d.close()          # releases the grab
-        except Exception:
-            pass
+    def on_event(self, ev):
+        """Runs inside the mouse hook: must be quick. True = swallow."""
+        kind, btn, x, y, delta = ev
+        if btn == self.button and kind == "down":
+            self.t0 = time.monotonic()
+            self.wheeled = False
+            self.held = True
+            self.pressed.emit(x, y)
+            return True
+        if btn == self.button and kind == "up" and self.held:
+            self.held = False
+            if not self.wheeled and time.monotonic() - self.t0 < HOLD_MS / 1000.0:
+                self.tap.emit()                         # quick tap: give the normal click back
+                wb.mouse_click_later(self.button)
+            else:
+                self.released.emit(x, y)
+            return True
+        if kind == "wheel" and self.held:
+            self.wheeled = True
+            self.wheel.emit(-1 if delta > 0 else 1)     # wheel down = clockwise
+            return True
+        return False
 
 
 # ------------------------------------------- turn on/off: hotkey + middle-button hold
-_MOD_MASKS = {"Control_L": X.ControlMask, "Control_R": X.ControlMask,
-              "Alt_L": X.Mod1Mask, "Alt_R": X.Mod1Mask,
-              "Shift_L": X.ShiftMask, "Shift_R": X.ShiftMask,
-              "Super_L": X.Mod4Mask, "Super_R": X.Mod4Mask}
+_MOD_MASKS = {"Control_L": wb.MOD_CONTROL, "Control_R": wb.MOD_CONTROL,
+              "Alt_L": wb.MOD_ALT, "Alt_R": wb.MOD_ALT,
+              "Shift_L": wb.MOD_SHIFT, "Shift_R": wb.MOD_SHIFT,
+              "Super_L": wb.MOD_WIN, "Super_R": wb.MOD_WIN}
 
 
-def parse_hotkey(text, d):
-    """'Control_L+F9' -> (modifier mask, keycode), or None if empty / unknown."""
+def parse_hotkey(text, d=None):
+    """'Control_L+F9' -> (modifier flags, virtual-key code), or None if empty / unknown."""
     mask, key = 0, None
     for tok in [t.strip() for t in (text or "").split("+") if t.strip()]:
         if tok in _MOD_MASKS:
@@ -888,9 +482,8 @@ def parse_hotkey(text, d):
             key = tok
     if key is None:
         return None
-    ks = XK.string_to_keysym(key)
-    code = d.keysym_to_keycode(ks) if ks else 0
-    return (mask, code) if code else None
+    vk = wb.vk_for(key)
+    return (mask, vk) if vk else None
 
 
 class ChordDetector:
@@ -917,139 +510,66 @@ class Watcher(QObject):
     """Runs all the time, even while ClickersKey is turned off. Asks the app to
     toggle when the hotkey is pressed or the middle button is held."""
     toggle = pyqtSignal()
-    chord_hit = pyqtSignal()        # left + right together; the app checks the setting again
     problem = pyqtSignal(str)
 
     def __init__(self, hotkey, middle_ms, chord=False):
         super().__init__()
         self.hotkey = hotkey
         self.chord = chord                  # left + right pressed together toggles at once
-        self.dead = False                   # set by stop(): a stopped watcher never signals again
         self.middle_ms = middle_ms          # 0 = middle-hold switched off
-        self.rpipe, self.wpipe = os.pipe()
+        self.stop_ev = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
 
     def start(self):
         self.thread.start()
 
     def stop(self):
-        self.dead = True
-        self.chord = False
-        try:
-            os.write(self.wpipe, b"x")
-        except OSError:
-            pass
+        self.stop_ev.set()
         self.thread.join(1.5)
-        for fd in (self.rpipe, self.wpipe):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
 
     def run(self):
-        d = xdisplay.Display()
-        root = d.screen().root
-
-        # middle button held: XInput2 raw events (watch only, nothing is blocked)
-        xi_opcode = None
-        if True:        # always listen: the left+right tick can be switched on later without a restart
-            try:
-                xinput.query_version(d)
-                xi_opcode = d.query_extension("XInputExtension").major_opcode
-                xinput.select_events(root, [(xinput.AllMasterDevices,
-                                             xinput.RawButtonPressMask |
-                                             xinput.RawButtonReleaseMask)])
-                d.sync()
-            except Exception:
-                xi_opcode = None
-
-        # hotkey: a passive key grab (works with NumLock / CapsLock on or off)
-        hot_code = None
-        parsed = parse_hotkey(self.hotkey, d)
-        if parsed:
-            mask, hot_code = parsed
-            failed = []
-            for extra in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
-                root.grab_key(hot_code, mask | extra, True, X.GrabModeAsync,
-                              X.GrabModeAsync, onerror=lambda e, r: failed.append(e))
-            d.sync()
-            if failed:
-                hot_code = None
+        parsed = parse_hotkey(self.hotkey)
+        mouse = self.middle_ms > 0 or self.chord
+        with wb.EventLoop(hotkeys=[parsed] if parsed else [], stop=self.stop_ev, mouse=mouse) as ev:
+            if parsed and ev.failed:
                 self.problem.emit("The key %s is already used by another program." %
                                   pretty_keys(self.hotkey))
-        elif (self.hotkey or "").strip():
-            self.problem.emit("The turn on/off key is not valid.")
-
-        pressed_at = None
-        start = (0, 0)
-        fired = False
-        last_hot = 0.0
-        chord = ChordDetector()
-        prev_mask = 0
-        POLL = 0.025
-        while True:
-            timeout = None
-            if pressed_at is not None and not fired:
-                timeout = max(0.0, pressed_at + self.middle_ms / 1000.0 - time.monotonic())
-            if self.chord:                      # second way to see the buttons (see below)
-                timeout = POLL if timeout is None else min(timeout, POLL)
-            ready, _, _ = select.select([d.fileno(), self.rpipe], [], [], timeout)
-            if self.rpipe in ready:
-                break
-            if self.chord and not self.dead:
-                # Raw events are not delivered on every desktop (a program or the desktop itself
-                # may hold the mouse), so the real button state is also read directly. Both ways
-                # feed the same detector; its cooldown makes sure one click toggles only once.
-                try:
-                    m = root.query_pointer().mask
-                    for btn, bit in ((1, X.Button1Mask), (3, X.Button3Mask)):
-                        if m & bit and not prev_mask & bit:
-                            if chord.press(btn, time.monotonic()):
-                                self.chord_hit.emit()
-                    prev_mask = m
-                except Exception:
-                    pass
-            else:
-                prev_mask = 0
-            if pressed_at is not None and not fired and \
-                    time.monotonic() - pressed_at >= self.middle_ms / 1000.0:
-                fired = True
-                try:
-                    q = root.query_pointer()
-                    if abs(q.root_x - start[0]) <= 20 and abs(q.root_y - start[1]) <= 20:
+            elif (self.hotkey or "").strip() and not parsed:
+                self.problem.emit("The turn on/off key is not valid.")
+            pressed_at = None
+            start = (0, 0)
+            fired = False
+            last_hot = 0.0
+            chord = ChordDetector()
+            while True:
+                wait = 0.25
+                if pressed_at is not None and not fired:
+                    wait = min(wait, max(0.0, pressed_at + self.middle_ms / 1000.0 - time.monotonic()))
+                r = ev.poll(wait)
+                now = time.monotonic()
+                if pressed_at is not None and not fired and \
+                        now - pressed_at >= self.middle_ms / 1000.0:
+                    fired = True
+                    cx, cy = wb.cursor_pos()
+                    if abs(cx - start[0]) <= 20 and abs(cy - start[1]) <= 20:
                         self.toggle.emit()
-                except Exception:
-                    pass
-            while d.pending_events():
-                e = d.next_event()
-                try:
-                    if xi_opcode is not None and e.type == 35:
-                        if e.extension == xi_opcode and e.evtype in (xinput.RawButtonPress,
-                                                                     xinput.RawButtonRelease):
-                            _, _, detail, _ = struct.unpack_from("<HIIH", bytes(e.data), 0)
-                            if detail == 2 and self.middle_ms > 0:
-                                if e.evtype == xinput.RawButtonPress:
-                                    pressed_at = time.monotonic()
-                                    fired = False
-                                    q = root.query_pointer()
-                                    start = (q.root_x, q.root_y)
-                                else:
-                                    pressed_at = None
-                            elif detail in (1, 3) and self.chord and not self.dead and \
-                                    e.evtype == xinput.RawButtonPress:
-                                if chord.press(detail, time.monotonic()):
-                                    self.chord_hit.emit()
-                    elif e.type == X.KeyPress and hot_code is not None and e.detail == hot_code:
-                        now = time.monotonic()
-                        if now - last_hot > 0.4:           # ignore key auto-repeat
-                            last_hot = now
-                            self.toggle.emit()
-                except Exception:
-                    pass
-        try:
-            d.close()
-        except Exception:
-            pass
+                if r is None:
+                    continue
+                if r[0] == "stop":
+                    break
+                if r[0] == "hotkey":
+                    if now - last_hot > 0.4:                # ignore key auto-repeat
+                        last_hot = now
+                        self.toggle.emit()
+                    continue
+                kind, btn, x, y, _ = r
+                if kind == "down" and btn == 2 and self.middle_ms > 0:
+                    pressed_at, fired, start = now, False, (x, y)
+                elif kind == "up" and btn == 2:
+                    pressed_at = None
+                elif kind == "down" and btn in (1, 3) and self.chord:
+                    if chord.press(btn, now):
+                        self.toggle.emit()
 
 
 # ------------------------------------------------------- selection logic
@@ -1600,7 +1120,7 @@ class Controller(QObject):
 
 
 # ------------------------------------------------------------------ config
-CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".config", "clickerskey")
+CONFIG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "ClickersKey")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 
 DEFAULT_CONFIG = {'hold_ms': 250,
@@ -1666,9 +1186,9 @@ def auto_label(a):
 
 # ---------------------------------------------------------------- profiles
 # A profile is a named set of actions. "Default" is built in: it always exists,
-# cannot be overwritten and cannot be deleted. Others live in ~/.config/clickerskey/profiles.
+# cannot be overwritten and cannot be deleted. Others live in %APPDATA%\ClickersKey\profiles.
 DEFAULT_PROFILE = "Default"
-PROFILE_DIR = os.path.join(os.path.expanduser("~"), ".config", "clickerskey", "profiles")
+PROFILE_DIR = os.path.join(CONFIG_DIR, "profiles")
 
 
 def _k(label, keys):
@@ -1681,7 +1201,7 @@ def _c(label, cmd):
 
 DEFAULT_PROFILE_ACTIONS = [
     _k("F11", "F11"), _k("Esc", "Escape"), _k("Enter", "Return"), _k("Alt+Tab", "Alt_L+Tab"),
-    _c("Lock", "cinnamon-screensaver-command --lock"), _c("Tasks", "gnome-system-monitor"),
+    _c("Lock", "rundll32.exe user32.dll,LockWorkStation"), _c("Tasks", "taskmgr"),
     _k("Copy", "Control_L+c"), _k("Paste", "Control_L+v"), _k("Cut", "Control_L+x"),
     _k("Undo", "Control_L+z"), _k("Select all", "Control_L+a"), _k("Save", "Control_L+s"),
     _k("Close tab", "Control_L+w"), _k("New tab", "Control_L+t"), _k("Refresh", "F5"),
@@ -2012,19 +1532,6 @@ BAKED_LOOKS = {'default': {'slot_start': '#000050',
             'stairs_colors': {}}}
 
 
-# The Pingpong look before it was replaced. A saved Pingpong that still matches it (nobody
-# changed it) is upgraded to the new look; one the user changed is left alone.
-_OLD_PINGPONG = {'slot_start': '#38bdf8', 'slot_end': '#7c3aed', 'globe_color': '#5500ff',
-                 'globe_texture': '', 'globe_transparency': 15, 'slot_transparency': 9,
-                 'stairs_transparency': 57, 'sphere_transparency': 0, 'font_color': 'dark',
-                 'stairs_color': '#55ffff', 'sphere_color': '#ffffff', 'sphere_gap': 32,
-                 'stairs_colors': {}}
-
-
-def _is_old_pingpong(e):
-    return all(e.get(k) == v for k, v in _OLD_PINGPONG.items())
-
-
 def baked_look(tid):
     return json.loads(json.dumps(BAKED_LOOKS.get(tid, BAKED_LOOKS["default"])))
 
@@ -2110,11 +1617,6 @@ def clean_config(data):
         if isinstance(data.get("theme_settings"), dict):
             cfg["theme_settings"] = {tid: clean_appearance(e) for tid, e in data["theme_settings"].items()
                                      if tid in THEME_IDS and isinstance(e, dict)}
-        ts = cfg.get("theme_settings") or {}
-        if "pingpong" in ts and _is_old_pingpong(ts["pingpong"]):
-            ts["pingpong"] = clean_appearance(BAKED_LOOKS["pingpong"])
-        if cfg.get("theme") == "pingpong" and _is_old_pingpong(cfg):
-            cfg.update(clean_appearance(BAKED_LOOKS["pingpong"]))
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     return cfg
@@ -3517,7 +3019,7 @@ class SettingsWindow(QWidget):
 
     def show_click_info(self, a):
         if a.get("click"):
-            how = "found again by its name (accessibility)" if a["click"].get("ctl") \
+            how = "found again by its name (UI Automation)" if a["click"].get("ctl") \
                 else "found again by its position in the window"
             self.lb_click.setText("Recorded: %s, %s. Typing a key stroke or command here "
                                   "replaces it." % (describe_click(a["click"]), how))
@@ -3828,7 +3330,7 @@ class SettingsWindow(QWidget):
             if not a["keys"].strip() and a["label"].strip():
                 continue                                  # a title alone is fine: the slot just has a name
             toks = [t.strip() for t in a["keys"].split("+") if t.strip()]
-            bad = [t for t in toks if XK.string_to_keysym(t) == 0]
+            bad = [t for t in toks if wb.vk_for(t) is None]
             if not toks or bad:
                 QMessageBox.warning(self, "ClickersKey",
                                     "Slot \"%s\": unknown or empty key (%s)." %
@@ -3837,7 +3339,7 @@ class SettingsWindow(QWidget):
         tk = self.ed_toggle.text().strip()
         if tk:
             toks = [t.strip() for t in tk.split("+") if t.strip()]
-            bad = [t for t in toks if XK.string_to_keysym(t) == 0]
+            bad = [t for t in toks if wb.vk_for(t) is None]
             if bad or all(t in _MOD_MASKS for t in toks):
                 QMessageBox.warning(self, "ClickersKey",
                                     "Turn on/off shortcut: unknown or incomplete key (%s)." %
@@ -3906,76 +3408,63 @@ class SettingsWindow(QWidget):
     def show_about(self):
         box = QMessageBox(self)
         box.setWindowTitle("About ClickersKey")
+        box.setIcon(QMessageBox.NoIcon)
         box.setTextFormat(Qt.RichText)
         box.setText(
-            "<b>ClickersKey</b> %s<br>"
-            "<i>Hold right-click, flick, release.</i><br><br>"
-            "Your few most-used keys, one flick away from the mouse.<br>"
-            "<ul>"
+            "<b>ClickersKey</b> %s<br><i>Hold right-click, flick, release.</i><br><br>"
+            "Your few most-used keys, one flick away from the mouse.<br><ul>"
             "<li><b>One gesture:</b> hold the right button, flick toward a slot on the globe, "
             "release to fire it. Release in the middle to cancel.</li>"
             "<li><b>Keys, shortcuts and commands:</b> F11, Esc, Alt+Tab, your own commands, "
             "or a recorded click.</li>"
             "<li><b>Clipboard history:</b> slots can paste your last copied items.</li>"
-            "<li><b>More than six?</b> Use the stairs slot for the next page, "
-            "or turn the mouse wheel to rotate the actions.</li>"
+            "<li><b>More than six?</b> Use the stairs slot for the next page, or turn the mouse "
+            "wheel to rotate the actions.</li>"
             "<li><b>Mouse or touchpad:</b> the globe size follows the device you use.</li>"
             "<li><b>Your look:</b> colours, transparency, textures and ready-made themes.</li>"
-            "<li><b>Always at hand:</b> turn it on or off with a key, the middle button, "
-            "or Left+Right together.</li>"
-            "</ul>"
+            "<li><b>Always at hand:</b> turn it on or off with a key, the middle button, or "
+            "Left+Right together.</li></ul>"
             "Made by Ibrahim.<br><br>"
             "Copyright &copy; 2026 Ibrahim<br>"
             "License: GNU General Public License v3 or later (GPL-3.0-or-later).<br>"
             "<small>This program comes with ABSOLUTELY NO WARRANTY. It is free software: "
             "you may redistribute and modify it under the terms of the GPL.</small>" % APP_VERSION)
-        lic_btn = box.addButton("License...", QMessageBox.ActionRole)
+        lic = box.addButton("License...", QMessageBox.ActionRole)
         box.addButton(QMessageBox.Ok)
         box.setDefaultButton(box.button(QMessageBox.Ok))
         box.exec_()
-        if box.clickedButton() is lic_btn:
+        if box.clickedButton() is lic:
             self.show_license()
 
     def show_license(self):
+        from PyQt5.QtWidgets import QTextEdit
+        from gpl3 import GPL_TEXT
         dlg = QDialog(self)
         dlg.setWindowTitle("ClickersKey - License")
-        dlg.resize(640, 520)
+        dlg.resize(680, 560)
         lay = QVBoxLayout(dlg)
-        view = QTextBrowser()
-        view.setOpenExternalLinks(True)
-        full = ""
-        for path in ("/usr/share/common-licenses/GPL-3",
-                     "/usr/share/doc/clickerskey/LICENSE"):
-            try:
-                with open(path, encoding="utf-8") as f:
-                    full = f.read()
-                break
-            except OSError:
-                pass
-        if not full:
-            full = ("The full text of the GNU General Public License, version 3, "
-                    "is available at https://www.gnu.org/licenses/gpl-3.0.html")
-        head = (
+        view = QTextEdit()
+        view.setReadOnly(True)
+        view.setLineWrapMode(QTextEdit.NoWrap)
+        view.setPlainText(
             "ClickersKey %s\n"
             "Copyright (C) 2026 Ibrahim\n\n"
-            "This program is free software: you can redistribute it and/or modify "
-            "it under the terms of the GNU General Public License as published by "
-            "the Free Software Foundation, either version 3 of the License, or "
-            "(at your option) any later version.\n\n"
-            "This program is distributed in the hope that it will be useful, "
-            "but WITHOUT ANY WARRANTY; without even the implied warranty of "
-            "MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU "
-            "General Public License for more details.\n\n"
-            "You should have received a copy of the GNU General Public License "
-            "along with this program. If not, see https://www.gnu.org/licenses/.\n\n"
-            "Third-party components (installed separately, not bundled):\n"
+            "This program is free software: you can redistribute it and/or modify it under the "
+            "terms of the GNU General Public License as published by the Free Software "
+            "Foundation, either version 3 of the License, or (at your option) any later "
+            "version.\n\n"
+            "This program is distributed in the hope that it will be useful, but WITHOUT ANY "
+            "WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A "
+            "PARTICULAR PURPOSE. See the GNU General Public License for more details.\n\n"
+            "You should have received a copy of the GNU General Public License along with this "
+            "program. If not, see https://www.gnu.org/licenses/.\n\n"
+            "Third-party components (bundled in this Windows build):\n"
             "  - PyQt5 - GNU GPL v3 (Riverbank Computing)\n"
-            "  - python-xlib - GNU LGPL v2.1 or later\n"
-            "  - PyGObject (python3-gi) - GNU LGPL v2.1 or later\n"
-            "  - AT-SPI (at-spi2-core) - GNU LGPL v2 or later\n\n"
-            "-----------------------------------------------------------\n\n"
-        ) % APP_VERSION
-        view.setPlainText(head + full)
+            "  - uiautomation - Apache License 2.0\n"
+            "  - comtypes - MIT License\n\n"
+            "----------------------------------------------------------\n\n" % APP_VERSION
+            + GPL_TEXT)
+        view.setLineWrapMode(QTextEdit.WidgetWidth)
         lay.addWidget(view)
         btn = QPushButton("Close")
         btn.clicked.connect(dlg.accept)
@@ -4069,6 +3558,25 @@ def make_icon(on):
     return icon
 
 
+def make_ico_file(path):
+    """Writes the app icon as a multi-size .ico (used by build.bat for the .exe and installer)."""
+    import struct
+    sizes = (16, 24, 32, 48, 64, 128, 256)
+    pngs = []
+    for sz in sizes:
+        buf = QBuffer()
+        buf.open(QIODevice.WriteOnly)
+        draw_icon(sz, True).save(buf, "PNG")
+        pngs.append(bytes(buf.data()))
+    out = struct.pack("<HHH", 0, 1, len(sizes))
+    offset = 6 + 16 * len(sizes)
+    for sz, data in zip(sizes, pngs):
+        out += struct.pack("<BBBBHHII", sz % 256, sz % 256, 0, 0, 1, 32, len(data), offset)
+        offset += len(data)
+    with open(path, "wb") as f:
+        f.write(out + b"".join(pngs))
+
+
 def make_icon_files(root):
     """Writes the app icon as PNGs into <root>/<size>x<size>/apps/clickerskey.png (used by build.sh)."""
     for sz in (16, 22, 24, 32, 48, 64, 128, 256):
@@ -4085,74 +3593,40 @@ class ButtonRecorder(QObject):
 
     def __init__(self):
         super().__init__()
-        self.rpipe, self.wpipe = os.pipe()
+        self.stop_ev = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
 
     def start(self):
         self.thread.start()
 
     def stop(self):
-        try:
-            os.write(self.wpipe, b"x")
-        except OSError:
-            pass
+        self.stop_ev.set()
         self.thread.join(1.5)
-        for fd in (self.rpipe, self.wpipe):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
 
     def run(self):
-        try:
-            d = xdisplay.Display()
-        except Exception:
-            self.cancelled.emit("No display.")
-            return
-        root = d.screen().root
-        esc = 0
-        try:
-            try:
-                xinput.query_version(d)
-                xi_opcode = d.query_extension("XInputExtension").major_opcode
-                xinput.select_events(root, [(xinput.AllMasterDevices, xinput.RawButtonPressMask)])
-                d.sync()
-            except Exception:
-                self.cancelled.emit("Not available here.")
-                return
-            esc = d.keysym_to_keycode(XK.string_to_keysym("Escape"))
-            for extra in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
-                root.grab_key(esc, extra, True, X.GrabModeAsync, X.GrabModeAsync)
-            d.sync()
-            end = time.monotonic() + 20
+        end = time.monotonic() + 20
+        with wb.EventLoop(hotkeys=[(0, 0x1B)], stop=self.stop_ev) as ev:      # Esc cancels
             while True:
-                while d.pending_events():
-                    e = d.next_event()
-                    if e.type == X.KeyPress and e.detail == esc:
-                        self.cancelled.emit("Cancelled.")
-                        return
-                    if e.type == 35 and e.extension == xi_opcode and e.evtype == xinput.RawButtonPress:
-                        _, _, detail, _ = struct.unpack_from("<HIIH", bytes(e.data), 0)
-                        if detail in (1, 2):
-                            self.note.emit("Left and middle cannot be used. Press another button.")
-                        elif detail == 3 or detail >= 8:
-                            self.got.emit(detail)
-                            return
                 left = end - time.monotonic()
                 if left <= 0:
                     self.cancelled.emit("Timed out.")
                     return
-                ready, _, _ = select.select([d.fileno(), self.rpipe], [], [], left)
-                if self.rpipe in ready:
+                r = ev.poll(min(left, 0.25))
+                if r is None:
+                    continue
+                if r[0] == "stop":
                     return
-        finally:
-            try:
-                if esc:
-                    for extra in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
-                        root.ungrab_key(esc, extra)
-                d.close()
-            except Exception:
-                pass
+                if r[0] == "hotkey":
+                    self.cancelled.emit("Cancelled.")
+                    return
+                kind, btn = r[0], r[1]
+                if kind != "down":
+                    continue
+                if btn in (1, 2):
+                    self.note.emit("Left and middle cannot be used. Press another button.")
+                elif btn == 3 or btn >= 8:
+                    self.got.emit(btn)
+                    return
 
 
 class ActionRecorder(QObject):
@@ -4163,133 +3637,94 @@ class ActionRecorder(QObject):
 
     def __init__(self):
         super().__init__()
-        self.rpipe, self.wpipe = os.pipe()
+        self.stop_ev = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
 
     def start(self):
         self.thread.start()
 
     def stop(self):
-        try:
-            os.write(self.wpipe, b"x")
-        except OSError:
-            pass
+        self.stop_ev.set()
         self.thread.join(1.5)
-        for fd in (self.rpipe, self.wpipe):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
 
     def run(self):
-        try:
-            d = xdisplay.Display()
-        except Exception:
-            self.cancelled.emit("Could not connect to the display.")
-            return
-        esc = 0
-        root = d.screen().root
-        try:
-            try:
-                xinput.query_version(d)
-                xi_opcode = d.query_extension("XInputExtension").major_opcode
-                xinput.select_events(root, [(xinput.AllMasterDevices, xinput.RawButtonPressMask)])
-                d.sync()
-            except Exception:
-                self.cancelled.emit("Mouse recording is not available on this system.")
-                return
-            esc = d.keysym_to_keycode(XK.string_to_keysym("Escape"))
-            for extra in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
-                root.grab_key(esc, extra, True, X.GrabModeAsync, X.GrabModeAsync)
-            d.sync()
-            before = {w.id for w in x_clients(d, root)}
+        before = set(wb.win_clients())
+        with wb.uia_thread():
+            with wb.EventLoop(hotkeys=[(0, 0x1B)], stop=self.stop_ev) as ev:   # Esc cancels
 
-            def poll(timeout):
-                end = time.monotonic() + timeout
-                while True:
-                    while d.pending_events():
-                        e = d.next_event()
-                        if e.type == X.KeyPress and e.detail == esc:
-                            return ("esc", 0)
-                        if e.type == 35 and e.extension == xi_opcode and e.evtype == xinput.RawButtonPress:
-                            _, _, detail, _ = struct.unpack_from("<HIIH", bytes(e.data), 0)
-                            if detail in (1, 2, 3):
-                                return ("press", detail)
-                    left = end - time.monotonic()
-                    if left <= 0:
-                        return None
-                    ready, _, _ = select.select([d.fileno(), self.rpipe], [], [], left)
-                    if self.rpipe in ready:
-                        return ("stop", 0)
+                def next_press(timeout):
+                    end = time.monotonic() + timeout
+                    while True:
+                        left = end - time.monotonic()
+                        if left <= 0:
+                            return None
+                        r = ev.poll(min(left, 0.25))
+                        if r is None:
+                            continue
+                        if r[0] == "stop":
+                            return ("stop",)
+                        if r[0] == "hotkey":
+                            return ("esc",)
+                        if r[0] == "down" and r[1] in (1, 2, 3):
+                            return ("press", r[1], r[2], r[3])
 
-            deadline = time.monotonic() + 45
-            r = poll(45)
-            while r and r[0] == "press" and r[1] == 3:       # right button is the globe trigger
-                r = poll(max(0.1, deadline - time.monotonic()))
-            if r is None:
-                self.cancelled.emit("Recording timed out.")
-                return
-            if r[0] == "stop":
-                return
-            if r[0] == "esc":
-                self.cancelled.emit("Recording cancelled.")
-                return
-            button = r[1]
-            q = root.query_pointer()
-            x, y = q.root_x, q.root_y
-            spec = {"button": button, "double": False, "cls": "", "title": "",
-                    "ax": "L", "ay": "T", "dx": 0, "dy": 0, "abs": [x, y]}
-            w = x_window_at(d, root, x, y)
-            rect = x_rect(d, root, w) if w is not None else None
-            if w is not None and rect:
-                spec["cls"] = x_class(w)
-                spec["title"] = x_title(d, w)
-                rx, ry, rw, rh = rect
-                spec["ax"] = "L" if x - rx <= rw / 2.0 else "R"
-                spec["ay"] = "T" if y - ry <= rh / 2.0 else "B"
-                spec["dx"] = (x - rx) if spec["ax"] == "L" else (x - (rx + rw))
-                spec["dy"] = (y - ry) if spec["ay"] == "T" else (y - (ry + rh))
-            ctl = None
-            try:
-                atspi_enable()
-                ctl = atspi_at(x, y, spec["title"])
-            except Exception:
-                ctl = None
-            if ctl:
-                spec["ctl"] = ctl
-            r2 = poll(0.4)
-            if r2 and r2[0] == "press" and r2[1] == button:
-                spec["double"] = True
-            elif r2 and r2[0] == "stop":
-                return
-            elif r2 and r2[0] == "esc":
-                self.cancelled.emit("Recording cancelled.")
-                return
-            launch = None
-            t_end = time.monotonic() + 1.6
-            while time.monotonic() < t_end and launch is None:
-                ready, _, _ = select.select([self.rpipe], [], [], 0.2)
-                if ready:
+                deadline = time.monotonic() + 45
+                r = next_press(45)
+                while r and r[0] == "press" and r[1] == 3:       # right button is the globe trigger
+                    r = next_press(max(0.1, deadline - time.monotonic()))
+                if r is None:
+                    self.cancelled.emit("Recording timed out.")
                     return
-                for c in x_clients(d, root):
-                    if c.id in before:
-                        continue
-                    pid = x_pid(d, c)
-                    if not pid or pid == os.getpid():
-                        continue
-                    cmd = cmdline_of(pid)
-                    if cmd:
-                        launch = {"cmd": cmd, "cls": x_class(c), "title": x_title(d, c)}
-                        break
-            self.done.emit({"click": spec, "launch": launch})
-        finally:
-            try:
-                if esc:
-                    for extra in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
-                        root.ungrab_key(esc, extra)
-                d.close()
-            except Exception:
-                pass
+                if r[0] == "stop":
+                    return
+                if r[0] == "esc":
+                    self.cancelled.emit("Recording cancelled.")
+                    return
+                button, x, y = r[1], r[2], r[3]
+                spec = {"button": button, "double": False, "cls": "", "title": "",
+                        "ax": "L", "ay": "T", "dx": 0, "dy": 0, "abs": [x, y]}
+                w = wb.win_window_at(x, y)
+                rect = wb.win_rect(w) if w is not None else None
+                if w is not None and rect:
+                    spec["cls"] = wb.win_exe(w)
+                    spec["title"] = wb.win_title(w)
+                    rx, ry, rw, rh = rect
+                    spec["ax"] = "L" if x - rx <= rw / 2.0 else "R"
+                    spec["ay"] = "T" if y - ry <= rh / 2.0 else "B"
+                    spec["dx"] = (x - rx) if spec["ax"] == "L" else (x - (rx + rw))
+                    spec["dy"] = (y - ry) if spec["ay"] == "T" else (y - (ry + rh))
+                ctl = None
+                try:
+                    ctl = wb.uia_at(x, y, spec["title"])
+                except Exception:
+                    ctl = None
+                if ctl:
+                    spec["ctl"] = ctl
+                r2 = next_press(0.4)
+                if r2 and r2[0] == "press" and r2[1] == button:
+                    spec["double"] = True
+                elif r2 and r2[0] == "stop":
+                    return
+                elif r2 and r2[0] == "esc":
+                    self.cancelled.emit("Recording cancelled.")
+                    return
+                launch = None
+                t_end = time.monotonic() + 1.6
+                while time.monotonic() < t_end and launch is None:
+                    if self.stop_ev.wait(0.2):
+                        return
+                    for c in wb.win_clients():
+                        if c in before:
+                            continue
+                        pid = wb.win_pid(c)
+                        if not pid or pid == os.getpid():
+                            continue
+                        path = wb.pid_exe_path(pid)
+                        if path:
+                            launch = {"cmd": '"%s"' % path, "cls": wb.win_exe(c),
+                                      "title": wb.win_title(c)}
+                            break
+                self.done.emit({"click": spec, "launch": launch})
 
 
 class RecordDialog(QDialog):
@@ -4348,7 +3783,7 @@ class RecordDialog(QDialog):
         if self.ed.text().strip() not in ("", self._default):
             return                                   # the user typed their own title
         if self.launch and not self.rb_click.isChecked():
-            first = shlex.split(self.launch["cmd"])[0] if self.launch["cmd"] else ""
+            first = first_token(self.launch["cmd"])
             name = os.path.basename(first) or self.launch.get("cls") or "Program"
             self._default = name[:1].upper() + name[1:]
         else:
@@ -4397,6 +3832,37 @@ class Toast(QWidget):
         self.timer.start(ms)
 
 
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def autostart_command():
+    if getattr(sys, "frozen", False):
+        return '"%s" --hidden' % sys.executable
+    return '"%s" "%s" --hidden' % (sys.executable, os.path.abspath(sys.argv[0]))
+
+
+def autostart_enabled():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, "ClickersKey")
+        return True
+    except Exception:
+        return False
+
+
+def set_autostart(on):
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if on:
+            winreg.SetValueEx(k, "ClickersKey", 0, winreg.REG_SZ, autostart_command())
+        else:
+            try:
+                winreg.DeleteValue(k, "ClickersKey")
+            except OSError:
+                pass
+
+
 class App(QObject):
     def __init__(self, hidden, server):
         super().__init__()
@@ -4408,6 +3874,8 @@ class App(QObject):
         self.server.newConnection.connect(self.on_other_instance)
         self.ctrl = Controller()
         self.toast = Toast()
+        if wb.hub().error:
+            self.toast.show_text(wb.hub().error, 6000)
         self.watcher = None
         self.win = SettingsWindow(self.cfg, self.save_cfg, self.pause_hotkey)
         self.win.persist = self.persist_recorded
@@ -4423,28 +3891,26 @@ class App(QObject):
         self.act_toggle.triggered.connect(self.toggle)
         self.act_record = QAction("Record action", self.menu)
         self.act_record.triggered.connect(self.record_action)
+        self.act_auto = QAction("Start with Windows", self.menu)
+        self.act_auto.setCheckable(True)
+        self.act_auto.setChecked(autostart_enabled())
+        self.act_auto.toggled.connect(self.on_autostart)
         act_settings = QAction("Settings...", self.menu)
         act_settings.triggered.connect(self.show_settings)
         act_restart = QAction("Restart", self.menu)
         act_restart.triggered.connect(self.restart)
         act_quit = QAction("Quit", self.menu)
         act_quit.triggered.connect(self.quit)
-        for a in (self.act_toggle, self.act_record, act_settings, act_restart, act_quit):
+        for a in (self.act_toggle, self.act_record, act_settings, self.act_auto, act_restart, act_quit):
             self.menu.addAction(a)
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self.on_tray)
         self.tray.show()
-        if hidden:                          # started by login / Restart: running, but not activated
-            self.ctrl.turn_off()
-            self.act_toggle.setText("Turn on")
-            self.tray.setIcon(self.icon_off)
-            self.tray.setToolTip("ClickersKey (off)")
         self.start_watcher()
         if not hidden:
             self.show_settings()
         elif not QSystemTrayIcon.isSystemTrayAvailable():
-            # at login the panel's tray may not be ready yet: never pop the window up for that,
-            # just keep trying to put the icon in the tray for a while
+            # started with Windows before the taskbar is ready: stay hidden, never pop the window up
             self._tray_tries = 0
             self._tray_timer = QTimer(self)
             self._tray_timer.timeout.connect(self._retry_tray)
@@ -4452,10 +3918,12 @@ class App(QObject):
 
     def _retry_tray(self):
         self._tray_tries += 1
-        if QSystemTrayIcon.isSystemTrayAvailable() or self._tray_tries >= 60:
-            self._tray_timer.stop()
+        if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray.hide()
             self.tray.show()
+            self._tray_timer.stop()
+        elif self._tray_tries >= 120:
+            self._tray_timer.stop()
 
     def persist_recorded(self):
         self.cfg["recorded"] = [json.loads(json.dumps(a)) for a in self.win.recorded]
@@ -4499,6 +3967,12 @@ class App(QObject):
             self.show_settings()
             self.toast.show_text("Added to Actions")
 
+    def on_autostart(self, on):
+        try:
+            set_autostart(on)
+        except Exception:
+            self.toast.show_text("Could not change the start-up setting", 2500)
+
     def on_tray(self, reason):
         if reason == QSystemTrayIcon.Trigger:        # single left click
             self.menu.popup(QCursor.pos())
@@ -4523,26 +3997,14 @@ class App(QObject):
             return
         w = Watcher(*self.watcher_args())
         w.toggle.connect(self.toggle)
-        w.chord_hit.connect(self.on_chord)
         w.problem.connect(self.on_problem)
         w.start()
         self.watcher = w
 
     def stop_watcher(self):
         if self.watcher is not None:
-            w, self.watcher = self.watcher, None
-            for sig in (w.toggle, w.chord_hit, w.problem):
-                try:
-                    sig.disconnect()               # an old watcher can never toggle again
-                except TypeError:
-                    pass
-            w.stop()
-
-    @pyqtSlot()
-    def on_chord(self):
-        # the saved setting decides, every single time
-        if self.cfg.get("chord_toggle", True):
-            self.toggle()
+            self.watcher.stop()
+            self.watcher = None
 
     @pyqtSlot(bool)
     def pause_hotkey(self, paused):
@@ -4557,14 +4019,12 @@ class App(QObject):
 
     def save_cfg(self, cfg):
         changed = (cfg.get("toggle_key"), cfg.get("middle_hold"), cfg.get("middle_hold_ms"),
-                   cfg.get("activation_button")) != \
+                   cfg.get("activation_button"), cfg.get("chord_toggle")) != \
                   (self.cfg.get("toggle_key"), self.cfg.get("middle_hold"), self.cfg.get("middle_hold_ms"),
-                   self.cfg.get("activation_button"))
+                   self.cfg.get("activation_button"), self.cfg.get("chord_toggle"))
         self.cfg = cfg
         save_config(cfg)
         apply_config(cfg)
-        if self.watcher is not None:
-            self.watcher.chord = bool(cfg.get("chord_toggle", True))     # takes effect at once
         if changed:
             self.stop_watcher()
             self.start_watcher()
@@ -4606,9 +4066,11 @@ class App(QObject):
 
     def restart(self):
         self.shutdown()
-        cmd = " ".join(shlex.quote(x) for x in
-                       [sys.executable, os.path.abspath(sys.argv[0]), "--hidden"])
-        QProcess.startDetached("sh", ["-c", "sleep 0.7; exec " + cmd])
+        cmd = 'cmd /c ping -n 2 127.0.0.1 >nul & start "" %s' % autostart_command()
+        try:
+            subprocess.Popen(cmd, creationflags=0x08000008, close_fds=True)   # no window, detached
+        except Exception:
+            pass
         QApplication.quit()
 
     def quit(self):
@@ -4618,11 +4080,17 @@ class App(QObject):
 
 def main():
     signal.signal(signal.SIGINT, signal.SIG_DFL)
-    app = QApplication(sys.argv)
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ClickersKey.App")
+    except Exception:
+        pass
+    # one DPI mode for Qt, the mouse hook and the click replay: pixels match everywhere
+    app = QApplication([sys.argv[0], "-platform", "windows:dpiawareness=1"] + sys.argv[1:])
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("ClickersKey")
-    if "--make-icons" in sys.argv:
-        make_icon_files(sys.argv[sys.argv.index("--make-icons") + 1])
+    if "--make-ico" in sys.argv:
+        make_ico_file(sys.argv[sys.argv.index("--make-ico") + 1])
         return 0
     app.setDesktopFileName("clickerskey")
     app.setWindowIcon(make_icon(True))
