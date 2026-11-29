@@ -1,0 +1,14 @@
+{
+  "name": "Jungle",
+  "slot_start": "#00ff00",
+  "slot_end": "#aaff7f",
+  "globe_color": "#005500",
+  "globe_transparency": 23,
+  "slot_transparency": 57,
+  "stairs_transparency": 59,
+  "sphere_transparency": 0,
+  "font_color": "dark",
+  "sphere_color": "#55aa7f",
+  "sphere_gap": 27,
+  "stairs_color": "#005500"
+}
