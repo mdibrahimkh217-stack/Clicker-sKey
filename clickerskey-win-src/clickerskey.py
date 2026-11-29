@@ -3406,26 +3406,73 @@ class SettingsWindow(QWidget):
         self.on_import(data)
 
     def show_about(self):
-        QMessageBox.about(
-            self, "About ClickersKey",
-            "<b>ClickersKey</b> %s<br><br>"
-            "A mouse-driven globe for your most-used keys.<ul>"
-            "<li>One gesture: hold the right button, flick toward a slot, release to fire it, "
-            "or release in the middle to cancel.</li>"
-            "<li>Keys, shortcuts, custom commands and recorded clicks.</li>"
-            "<li>Clipboard history in slots.</li>"
-            "<li>Stairs for more pages, and the wheel to rotate actions.</li>"
-            "<li>Globe size follows mouse or touchpad.</li>"
-            "<li>Colours, transparency, textures and themes.</li>"
-            "<li>Turn on/off by key, the middle button, or Left+Right.</li>"
-            "</ul>"
-            "<hr>"
-            "Copyright &copy; 2026 Ibrahim. All rights reserved.<br><br>"
-            "<small>Built with open-source components: "
-            "Qt for Python / PyQt5 (GPL v3, Riverbank Computing), "
-            "uiautomation (Apache License 2.0), "
-            "comtypes (MIT License). "
-            "Each component remains under its own license.</small>" % APP_VERSION)
+        box = QMessageBox(self)
+        box.setWindowTitle("About ClickersKey")
+        box.setIcon(QMessageBox.NoIcon)
+        box.setTextFormat(Qt.RichText)
+        box.setText(
+            "<b>ClickersKey</b> %s<br><i>Hold right-click, flick, release.</i><br><br>"
+            "Your few most-used keys, one flick away from the mouse.<br><ul>"
+            "<li><b>One gesture:</b> hold the right button, flick toward a slot on the globe, "
+            "release to fire it. Release in the middle to cancel.</li>"
+            "<li><b>Keys, shortcuts and commands:</b> F11, Esc, Alt+Tab, your own commands, "
+            "or a recorded click.</li>"
+            "<li><b>Clipboard history:</b> slots can paste your last copied items.</li>"
+            "<li><b>More than six?</b> Use the stairs slot for the next page, or turn the mouse "
+            "wheel to rotate the actions.</li>"
+            "<li><b>Mouse or touchpad:</b> the globe size follows the device you use.</li>"
+            "<li><b>Your look:</b> colours, transparency, textures and ready-made themes.</li>"
+            "<li><b>Always at hand:</b> turn it on or off with a key, the middle button, or "
+            "Left+Right together.</li></ul>"
+            "Made by Ibrahim.<br><br>"
+            "Copyright &copy; 2026 Ibrahim<br>"
+            "License: GNU General Public License v3 or later (GPL-3.0-or-later).<br>"
+            "<small>This program comes with ABSOLUTELY NO WARRANTY. It is free software: "
+            "you may redistribute and modify it under the terms of the GPL.</small>" % APP_VERSION)
+        lic = box.addButton("License...", QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Ok)
+        box.setDefaultButton(box.button(QMessageBox.Ok))
+        box.exec_()
+        if box.clickedButton() is lic:
+            self.show_license()
+
+    def show_license(self):
+        from PyQt5.QtWidgets import QTextEdit
+        from gpl3 import GPL_TEXT
+        dlg = QDialog(self)
+        dlg.setWindowTitle("ClickersKey - License")
+        dlg.resize(680, 560)
+        lay = QVBoxLayout(dlg)
+        view = QTextEdit()
+        view.setReadOnly(True)
+        view.setLineWrapMode(QTextEdit.NoWrap)
+        view.setPlainText(
+            "ClickersKey %s\n"
+            "Copyright (C) 2026 Ibrahim\n\n"
+            "This program is free software: you can redistribute it and/or modify it under the "
+            "terms of the GNU General Public License as published by the Free Software "
+            "Foundation, either version 3 of the License, or (at your option) any later "
+            "version.\n\n"
+            "This program is distributed in the hope that it will be useful, but WITHOUT ANY "
+            "WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A "
+            "PARTICULAR PURPOSE. See the GNU General Public License for more details.\n\n"
+            "You should have received a copy of the GNU General Public License along with this "
+            "program. If not, see https://www.gnu.org/licenses/.\n\n"
+            "Third-party components (bundled in this Windows build):\n"
+            "  - PyQt5 - GNU GPL v3 (Riverbank Computing)\n"
+            "  - uiautomation - Apache License 2.0\n"
+            "  - comtypes - MIT License\n\n"
+            "----------------------------------------------------------\n\n" % APP_VERSION
+            + GPL_TEXT)
+        view.setLineWrapMode(QTextEdit.WidgetWidth)
+        lay.addWidget(view)
+        btn = QPushButton("Close")
+        btn.clicked.connect(dlg.accept)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(btn)
+        lay.addLayout(row)
+        dlg.exec_()
 
     def export_settings(self):
         cfg = self.collect_cfg()
