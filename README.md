@@ -1,3 +1,6 @@
+<img width="1156" height="755" alt="Screenshot from 2026-11-29 12-42-16" src="https://github.com/user-attachments/assets/022e31ac-dd41-453e-b7ff-59a5749fabeb" />
+<img width="1156" height="755" alt="Screenshot from 2026-11-29 12-42-28" src="https://github.com/user-attachments/assets/bcf9e6a5-a744-44e0-92c5-50ca313b993e" />
+<img width="1360" height="840" alt="Clicker globe images" src="https://github.com/user-attachments/assets/5b746768-bd5d-4a3e-ae14-981a31c89961" />
 # Clicker's Key
 
 **Hold right-click, flick, release.** Your few most-used keys, one flick away from the mouse.
