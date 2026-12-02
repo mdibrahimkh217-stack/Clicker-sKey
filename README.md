@@ -33,7 +33,7 @@ Then start "Clicker's Key" from your menu.
 ## Build from source (Linux)
 
 ```
-./build.sh
+cd linux && ./build.sh
 ```
 
 This produces `clickerskey_<version>_all.deb` from `clickerskey.py`.

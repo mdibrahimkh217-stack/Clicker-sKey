@@ -1,4 +1,0 @@
-PyQt5
-uiautomation
-comtypes
-pyinstaller
