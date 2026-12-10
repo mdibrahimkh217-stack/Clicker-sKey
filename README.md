@@ -16,19 +16,22 @@ day (F11, Esc, Enter, Alt+Tab...) under your hand, and leaves the rest to the re
 - **Mouse or touchpad:** the globe size follows the device you are using.
 - **Your look:** colours, transparency, textures and ready-made themes; import and export your settings.
 - **Always at hand:** turn it on or off with a key (default F9), the middle button, or Left+Right together.
+- **Stays on screen:** keep the globe on your screen without its spheres; hover it and they appear, drag it anywhere.
+- **Sphere texture, Spotlight and solid spheres:** put your own picture on the label spheres, or switch the soft glow off.
+- **Globe size from 30 %:** tiny globe, spheres stay readable.
 - Lives in the system tray; starts quietly at login without opening any window.
 
 ## Platforms
 
 - **Linux** (X11, e.g. Linux Mint Cinnamon): `.deb` package.
-- **Windows:** installer / executable.
+- **Windows:** source is in `windows/`; the current releases are Linux only.
 
 ## Install
 
 **Linux:** double-click the `.deb` file, or run `sudo apt install ./clickerskey_<version>_all.deb`.
 Then start "Clicker's Key" from your menu.
 
-**Windows:** run the downloaded installer / executable.
+**Windows:** not part of the current releases.
 
 ## Build from source (Linux)
 
