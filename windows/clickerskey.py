@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Ibrahim
 """
 ClickersKey (Windows).
 
@@ -13,6 +15,7 @@ More than 6 actions: stairs switches. Rest the cursor on one briefly to change p
 Run with no arguments: opens the settings window and a tray icon.
 Run with --hidden: tray icon only (used at login).
 Settings live in %APPDATA%\\ClickersKey\\config.json
+(or in a "data" folder next to the program when a file named portable.txt sits there)
 """
 import glob
 import json
@@ -26,10 +29,10 @@ import threading
 import time
 
 from PyQt5.QtCore import (Qt, QTimer, QObject, pyqtSignal, pyqtSlot, QPointF, QRectF, QProcess,
-                          QBuffer, QIODevice)
+                          QBuffer, QIODevice, QPoint)
 from PyQt5.QtGui import (QPainter, QColor, QPen, QBrush, QFont, QCursor,
                          QPainterPath, QRadialGradient, QFontMetricsF,
-                         QLinearGradient, QIcon, QPixmap, QImage, QImageReader)
+                         QLinearGradient, QIcon, QPixmap, QImage, QImageReader, QRegion)
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QAction,
                              QListWidget, QPushButton, QLabel, QLineEdit, QComboBox,
@@ -51,9 +54,13 @@ SIZE = 360         # overlay window size at 100 %
 INNER_MOUSE = 0    # inner globe in percent (0 = today's dead zone, 80 = 80 % of the radius)
 INNER_TOUCH = 0
 DEAD_NOW = DEAD    # dead zone used by the globe that is open right now
+LABEL_MIN = 0.6    # below 60 % globe size the spheres keep their 60 % size and distance
+STAY_ON = False    # "Stays on screen": a small globe is always shown, spheres appear on hover
+STAY_POS = (-1, -1)  # where that globe sits (-1 = default corner)
 INNER_MAX = 80
 SPHERE_GAP_MIN, SPHERE_GAP_DEFAULT, SPHERE_GAP_MAX = 8, 36, 64   # sphere distance from the globe edge (px)
-ACT_BUTTON = 3        # X button that opens the globe: 3 = right, 2 = middle wheel, 8/9... = side buttons
+ACT_BUTTON = 3        # button that opens the globe: 3 = right, 2 = middle wheel, 8/9... = side buttons
+GRABBER = None        # the running Grabber (so our own replayed clicks can step around its grab)
 RECORDING_BTN = False  # True while the settings window is recording the globe button
 CLIP_HISTORY = []  # copied texts, newest first: Clipboard 1 = newest, Clipboard 2 = the one before ...
 CLIP_MAX = 20
@@ -85,7 +92,9 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.39.1"
+APP_VERSION = "0.40.3"
+SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
+SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
 _tex_cache = {}
 
@@ -128,6 +137,8 @@ class Style:
         self.sphere_transp = pct("sphere_transparency")
         self.font_dark = cfg.get("font_color") == "dark"
         self.tex = load_texture(cfg.get("globe_texture", ""))
+        self.stex = load_texture(cfg.get("sphere_texture", ""))      # picture on the label spheres
+        self.sphere_spot = cfg.get("sphere_spotlight", True) is not False   # soft glowing edge
         self.sphere = QColor(cfg.get("sphere_color", "#080a12"))
         if not self.sphere.isValid():
             self.sphere = QColor("#080a12")
@@ -381,7 +392,7 @@ def scale_for(kind):
         pct = SIZE_TOUCH
     else:
         pct = SIZE_TOUCH if kind == "touchpad" else SIZE_MOUSE
-    return max(0.5, min(4.5, pct / 100.0 * _dpi_factor()))
+    return max(0.3, min(4.5, pct / 100.0 * _dpi_factor()))
 
 
 def inner_for(kind):
@@ -406,6 +417,11 @@ def cut_for(inner):
     0 -> the bananas' own smallest start (6 px), 80 -> exactly the dead zone."""
     t = max(0, min(INNER_MAX, inner)) / float(INNER_MAX)
     return 6 + t * (dead_for(INNER_MAX) - 6)
+
+
+def label_min():
+    """The smallest size the label spheres keep (60 % of the normal globe), in screen scale."""
+    return LABEL_MIN * _dpi_factor()
 
 
 # --------------------------------------------- global right-button watching
@@ -437,6 +453,12 @@ class Grabber(QObject):
         h.remove_device_listener(self.on_device)
         self.held = False
 
+    def pause(self):
+        pass            # not needed on Windows: clicks the program sends itself are never swallowed
+
+    def resume(self):
+        pass
+
     def on_device(self, btn, kind):
         if btn == self.button:
             self.device.emit(kind)
@@ -444,8 +466,6 @@ class Grabber(QObject):
     def on_event(self, ev):
         """Runs inside the mouse hook: must be quick. True = swallow."""
         kind, btn, x, y, delta = ev
-        if not self.held:
-            self.button = ACT_BUTTON
         if btn == self.button and kind == "down":
             self.t0 = time.monotonic()
             self.wheeled = False
@@ -510,68 +530,93 @@ class ChordDetector:
 
 class Watcher(QObject):
     """Runs all the time, even while ClickersKey is turned off. Asks the app to
-    toggle when the hotkey is pressed or the middle button is held."""
+    toggle when the hotkey is pressed, the middle button is held or an extra mouse
+    button is pressed."""
     toggle = pyqtSignal()
+    chord_hit = pyqtSignal()        # left + right together; the app checks the setting again
     problem = pyqtSignal(str)
 
-    def __init__(self, hotkey, middle_ms, chord=False):
+    def __init__(self, hotkey, middle_ms, chord=False, tbtn=0):
         super().__init__()
         self.hotkey = hotkey
+        self.tbtn = tbtn if tbtn >= 8 else 0     # extra mouse button that toggles (0 = none)
         self.chord = chord                  # left + right pressed together toggles at once
+        self.dead = False                   # set by stop(): a stopped watcher never signals again
         self.middle_ms = middle_ms          # 0 = middle-hold switched off
         self.stop_ev = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
+        self._last_tb = 0.0
 
     def start(self):
         self.thread.start()
 
     def stop(self):
+        self.dead = True
+        self.chord = False
         self.stop_ev.set()
         self.thread.join(1.5)
 
+    def _extra_button(self, ev):
+        """Runs inside the mouse hook: the extra button does only this (it is swallowed)."""
+        kind, btn = ev[0], ev[1]
+        if self.dead or not self.tbtn or btn != self.tbtn:
+            return False
+        if kind == "down":
+            now = time.monotonic()
+            if now - self._last_tb > 0.3:
+                self._last_tb = now
+                self.toggle.emit()
+        return True
+
     def run(self):
         parsed = parse_hotkey(self.hotkey)
-        mouse = self.middle_ms > 0 or self.chord
-        with wb.EventLoop(hotkeys=[parsed] if parsed else [], stop=self.stop_ev, mouse=mouse) as ev:
-            if parsed and ev.failed:
-                self.problem.emit("The key %s is already used by another program." %
-                                  pretty_keys(self.hotkey))
-            elif (self.hotkey or "").strip() and not parsed:
-                self.problem.emit("The turn on/off key is not valid.")
-            pressed_at = None
-            start = (0, 0)
-            fired = False
-            last_hot = 0.0
-            chord = ChordDetector()
-            while True:
-                wait = 0.25
-                if pressed_at is not None and not fired:
-                    wait = min(wait, max(0.0, pressed_at + self.middle_ms / 1000.0 - time.monotonic()))
-                r = ev.poll(wait)
-                now = time.monotonic()
-                if pressed_at is not None and not fired and \
-                        now - pressed_at >= self.middle_ms / 1000.0:
-                    fired = True
-                    cx, cy = wb.cursor_pos()
-                    if abs(cx - start[0]) <= 20 and abs(cy - start[1]) <= 20:
-                        self.toggle.emit()
-                if r is None:
-                    continue
-                if r[0] == "stop":
-                    break
-                if r[0] == "hotkey":
-                    if now - last_hot > 0.4:                # ignore key auto-repeat
-                        last_hot = now
-                        self.toggle.emit()
-                    continue
-                kind, btn, x, y, _ = r
-                if kind == "down" and btn == 2 and self.middle_ms > 0:
-                    pressed_at, fired, start = now, False, (x, y)
-                elif kind == "up" and btn == 2:
-                    pressed_at = None
-                elif kind == "down" and btn in (1, 3) and self.chord:
-                    if chord.press(btn, now):
-                        self.toggle.emit()
+        if self.tbtn:
+            wb.hub().add(self._extra_button)
+        try:
+            # always listen to the mouse: the left+right tick can be switched on later without a restart
+            with wb.EventLoop(hotkeys=[parsed] if parsed else [], stop=self.stop_ev, mouse=True) as ev:
+                if parsed and ev.failed:
+                    self.problem.emit("The key %s is already used by another program." %
+                                      pretty_keys(self.hotkey))
+                elif (self.hotkey or "").strip() and not parsed:
+                    self.problem.emit("The turn on/off key is not valid.")
+                pressed_at = None
+                start = (0, 0)
+                fired = False
+                last_hot = 0.0
+                chord = ChordDetector()
+                while True:
+                    wait = 0.25
+                    if pressed_at is not None and not fired:
+                        wait = min(wait, max(0.0, pressed_at + self.middle_ms / 1000.0 - time.monotonic()))
+                    r = ev.poll(wait)
+                    now = time.monotonic()
+                    if pressed_at is not None and not fired and \
+                            now - pressed_at >= self.middle_ms / 1000.0:
+                        fired = True
+                        cx, cy = wb.cursor_pos()
+                        if abs(cx - start[0]) <= 20 and abs(cy - start[1]) <= 20 and not self.dead:
+                            self.toggle.emit()
+                    if r is None:
+                        continue
+                    if r[0] == "stop":
+                        break
+                    if r[0] == "hotkey":
+                        if now - last_hot > 0.4 and not self.dead:     # ignore key auto-repeat
+                            last_hot = now
+                            self.toggle.emit()
+                        continue
+                    kind, btn, x, y, _ = r
+                    if kind == "down" and btn == 2 and self.middle_ms > 0:
+                        pressed_at, fired, start = now, False, (x, y)
+                    elif kind == "up" and btn == 2:
+                        pressed_at = None
+                    elif kind == "down" and btn in (1, 3) and self.chord and not self.dead:
+                        if chord.press(btn, now):
+                            self.chord_hit.emit()
+        finally:
+            if self.tbtn:
+                wb.hub().remove(self._extra_button)
 
 
 # ------------------------------------------------------- selection logic
@@ -872,6 +917,55 @@ def build_tuples(items):
     return out
 
 
+_bubble_cache = {}
+
+
+def _tex_bubble(tex, rx, ry, ux, uy, L, ks, spot):
+    """The label sphere filled with the chosen (small) picture, stretched to the sphere, with
+    the same soft edge and transparency as the plain sphere. Built once per look and kept,
+    so drawing it again costs next to nothing. Returns (QImage, width, height)."""
+    w = int(math.ceil(2 * rx)) + 2
+    h = int(math.ceil(2 * ry)) + 2
+    key = (tex.cacheKey(), w, h, int(round(math.degrees(math.atan2(uy, ux)))),
+           int(round(ks * 100)), bool(spot))
+    hit = _bubble_cache.get(key)
+    if hit is not None:
+        return hit, w, h
+    if len(_bubble_cache) > 300:
+        _bubble_cache.clear()
+    S = 2
+    cx, cy = w / 2.0, h / 2.0
+    img = QImage(w * S, h * S, QImage.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.scale(S, S)
+    p.drawPixmap(QRectF(cx - rx, cy - ry, 2 * rx, 2 * ry), tex, QRectF(tex.rect()))
+    p.resetTransform()
+    mask = QImage(w * S, h * S, QImage.Format_ARGB32_Premultiplied)
+    mask.fill(0)
+    m = QPainter(mask)
+    m.setRenderHint(QPainter.Antialiasing)
+    m.scale(S, S)
+    m.setPen(Qt.NoPen)
+    if spot:
+        g = QLinearGradient(cx - ux * L, cy - uy * L, cx + ux * L, cy + uy * L)
+        g.setColorAt(0.0, QColor(0, 0, 0, int(255 * ks)))
+        g.setColorAt(0.82, QColor(0, 0, 0, int(235 * ks)))
+        g.setColorAt(1.0, QColor(0, 0, 0, 0))
+        m.setBrush(QBrush(g))
+    else:
+        m.setBrush(QColor(0, 0, 0, int(255 * ks)))
+    m.drawEllipse(QPointF(cx, cy), rx, ry)
+    m.end()
+    p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+    p.drawImage(0, 0, mask)
+    p.end()
+    _bubble_cache[key] = img
+    return img, w, h
+
+
 def draw_labels(qp, c, ring, rot=0.0, style=None):
     """Fixed-ring labels on a tight dark halo that fades outward, so they read
     on any screen colour. Labels sit at ring position j + rot (wheel turn)."""
@@ -905,14 +999,22 @@ def draw_labels(qp, c, ring, rot=0.0, style=None):
             col = (sc.red(), sc.green(), sc.blue())
         else:
             col = (style.sphere.red(), style.sphere.green(), style.sphere.blue())
-        grad = QLinearGradient(lx - ux * L, ly - uy * L, lx + ux * L, ly + uy * L)
-        ks = 1.0 - style.sphere_transp / 100.0
-        grad.setColorAt(0.0, QColor(*col, int(185 * ks)))
-        grad.setColorAt(0.82, QColor(*col, int(155 * ks)))
-        grad.setColorAt(1.0, QColor(*col, 0))
-        qp.setPen(Qt.NoPen)
-        qp.setBrush(QBrush(grad))
-        qp.drawEllipse(QPointF(lx, ly), rx, ry)
+        ks = 1.0 - style.sphere_transp / 100.0          # 0 % = fully solid block
+        spot = style.sphere_spot                        # Spotlight: soft fading outer edge
+        if style.stex is not None and not is_stairs(item):
+            img, iw, ih = _tex_bubble(style.stex, rx, ry, ux, uy, L, ks, spot)
+            qp.drawImage(QRectF(lx - iw / 2.0, ly - ih / 2.0, iw, ih), img)
+        else:
+            qp.setPen(Qt.NoPen)
+            if spot:
+                grad = QLinearGradient(lx - ux * L, ly - uy * L, lx + ux * L, ly + uy * L)
+                grad.setColorAt(0.0, QColor(*col, int(255 * ks)))
+                grad.setColorAt(0.82, QColor(*col, int(235 * ks)))
+                grad.setColorAt(1.0, QColor(*col, 0))
+                qp.setBrush(QBrush(grad))
+            else:
+                qp.setBrush(QColor(*col, int(255 * ks)))
+            qp.drawEllipse(QPointF(lx, ly), rx, ry)
 
         path = QPainterPath()
         for k, line in enumerate(lines):
@@ -929,6 +1031,7 @@ class Overlay(QWidget):
     def __init__(self, model):
         super().__init__()
         self.model = model
+        self.show_labels = True
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint |
                             Qt.Tool | Qt.X11BypassWindowManagerHint |
                             Qt.WindowTransparentForInput |
@@ -950,7 +1053,7 @@ class Overlay(QWidget):
 
     def open_at(self, x, y, scale=1.0):
         self.scale = scale
-        W = int(view_size() * scale)
+        W = int(view_size() * max(scale, label_min()))
         self.resize(W, W)
         self.origin = QPointF(x, y)
         self.move(int(x) - W // 2, int(y) - W // 2)
@@ -1017,13 +1120,210 @@ class Overlay(QWidget):
         qp = QPainter(self)
         qp.setRenderHint(QPainter.Antialiasing)
         qp.setRenderHint(QPainter.SmoothPixmapTransform)
+        qp.translate(self.width() / 2.0, self.height() / 2.0)
         qp.scale(self.scale, self.scale)
-        vs = view_size()
-        c = QPointF(vs / 2, vs / 2)
+        c = QPointF(0.0, 0.0)
         ring = PAGES[self.model.page]
         self.theme.paint(qp, c, ring, self.model.rot, STYLE)
-        draw_labels(qp, c, ring, self.rot_anim, STYLE)
+        if self.show_labels:
+            k = max(self.scale, label_min()) / self.scale
+            if k > 1.0001:                      # small globe: spheres keep their 60 % size and distance
+                qp.scale(k, k)
+            draw_labels(qp, c, ring, self.rot_anim, STYLE)
         qp.end()
+
+
+class PinnedOverlay(Overlay):
+    """"Stays on screen": the globe sits on the screen without its spheres. Hover it for the
+    'Hold before the globe appears' time and the spheres appear and it works (left click fires
+    the sphere under the pointer, the wheel hops the actions); leave it for the same time and the
+    spheres go again. Dragging the idle globe with the left button moves it."""
+    fired = pyqtSignal(object)
+    moved = pyqtSignal(int, int)
+
+    def __init__(self, model):
+        super().__init__(model)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint |
+                            Qt.Tool | Qt.X11BypassWindowManagerHint |
+                            Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.show_labels = False
+        self.expanded = False
+        self.suspended = False
+        self.dragging = False
+        self.pressing = False
+        self.press_pos = QPoint(0, 0)
+        self.drag_off = QPointF(0, 0)
+        self.target = False
+        self.sw = QTimer(self)
+        self.sw.setSingleShot(True)
+        self.sw.timeout.connect(self.switch)
+        self.poll = QTimer(self)
+        self.poll.timeout.connect(self.watch)
+
+    # --- geometry
+    def idle_px(self):
+        return int(2 * GLOBE_R * self.scale) + 8
+
+    def full_px(self):
+        return int(view_size() * max(self.scale, label_min()))
+
+    def apply_geometry(self):
+        """The window always keeps its full size (no resize when the spheres come and go: that
+        was the flash); only the shape the window reacts to changes."""
+        side = self.full_px()
+        if self.width() != side or self.height() != side:
+            self.resize(side, side)
+        self.move(int(self.origin.x()) - side // 2, int(self.origin.y()) - side // 2)
+        self.apply_mask()
+
+    def apply_mask(self):
+        side = self.full_px()
+        d = side if self.expanded else min(side, self.idle_px())
+        o = (side - d) // 2
+        self.setMask(QRegion(o, o, d, d, QRegion.Ellipse))
+
+    def default_pos(self):
+        g = QApplication.primaryScreen().availableGeometry()
+        return g.right() - 110, g.bottom() - 150
+
+    def start(self, kind):
+        """Show (or re-show) the idle globe at its saved place."""
+        global DEAD_NOW
+        self.scale = scale_for(kind)
+        inner = inner_for(kind)
+        DEAD_NOW = dead_for(inner)
+        self.theme.cut = cut_for(inner) if inner > 0 else 0.0
+        x, y = STAY_POS
+        if x < 0 or y < 0:
+            x, y = self.default_pos()
+        g = QApplication.primaryScreen().virtualGeometry()
+        x = max(g.left(), min(g.right(), x))
+        y = max(g.top(), min(g.bottom(), y))
+        self.origin = QPointF(x, y)
+        self.suspended = False
+        self.collapse()
+        self.apply_geometry()
+        self.show()
+        self.poll.start(40)
+
+    def stop(self):
+        self.poll.stop()
+        self.sw.stop()
+        self.timer.stop()
+        self.suspended = True
+        self.expanded = False
+        self.pressing = False
+        self.dragging = False
+        self.hide()
+
+    # --- states
+    def expand(self):
+        global DEAD_NOW
+        self.expanded = True
+        self.show_labels = True
+        self.theme.reset()
+        self.model.page = 0
+        self.model.rot = 0
+        self.rot_target = 0
+        self.rot_anim = 0.0
+        self.dwell_key = None
+        self.block_slot = None
+        self.apply_geometry()
+        self.repaint()
+        self.timer.start(16)
+
+    def collapse(self):
+        self.expanded = False
+        self.show_labels = False
+        self.timer.stop()
+        self.theme.reset()
+        self.model.page = 0
+        self.model.rot = 0
+        self.rot_target = 0
+        self.rot_anim = 0.0
+        self.repaint()
+        self.apply_geometry()
+
+    def inside(self):
+        p = QCursor.pos()
+        d = math.hypot(p.x() - self.origin.x(), p.y() - self.origin.y())
+        if self.expanded:
+            return d <= self.full_px() / 2.0 - 2
+        return d <= GLOBE_R * self.scale + 4
+
+    def watch(self):
+        if self.suspended or self.pressing:
+            return
+        want = self.inside()
+        if want == self.expanded:
+            self.sw.stop()
+            self.target = want
+        elif not self.sw.isActive() or self.target != want:
+            self.target = want
+            self.sw.start(HOLD_MS)
+
+    def switch(self):
+        if self.suspended or self.pressing:
+            return
+        if self.target and not self.expanded:
+            self.expand()
+        elif not self.target and self.expanded:
+            self.collapse()
+
+    # --- mouse
+    def mousePressEvent(self, ev):
+        if ev.button() != Qt.LeftButton:
+            return
+        gp = ev.globalPos()
+        self.pressing = True
+        self.press_pos = gp
+        self.dragging = False
+        self.sw.stop()
+        self.drag_off = QPointF(gp.x() - self.origin.x(), gp.y() - self.origin.y())
+
+    def mouseMoveEvent(self, ev):
+        if not self.pressing:
+            return
+        gp = ev.globalPos()
+        if not self.dragging:
+            if math.hypot(gp.x() - self.press_pos.x(), gp.y() - self.press_pos.y()) < 6:
+                return                              # still a click, not a drag
+            self.dragging = True
+        # a pressed globe follows the pointer, idle or with its spheres out
+        self.origin = QPointF(gp.x() - self.drag_off.x(), gp.y() - self.drag_off.y())
+        self.apply_geometry()
+
+    def mouseReleaseEvent(self, ev):
+        if ev.button() != Qt.LeftButton or not self.pressing:
+            return
+        self.pressing = False
+        if self.dragging:
+            self.dragging = False
+            self.moved.emit(int(self.origin.x()), int(self.origin.y()))
+            return
+        if not self.expanded:
+            return
+        p = QCursor.pos()                           # a plain click: fires the sphere under the pointer
+        st = Selector.pick((p.x() - self.origin.x()) / self.scale,
+                           (p.y() - self.origin.y()) / self.scale)
+        item = None
+        if st.selected is not None:
+            item = item_at(self.model.page, st.selected, self.model.rot)
+        if item is not None and not is_stairs(item):
+            self.model.page = 0
+            self.model.rot = 0
+            self.rot_target = 0
+            self.fired.emit(item)
+
+    def wheelEvent(self, ev):
+        if not self.expanded:
+            return
+        dy = ev.angleDelta().y()
+        if dy:
+            self.model.rot += -1 if dy > 0 else 1
+            self.set_rot(self.model.rot)
 
 
 # --------------------------------------------------------------- controller
@@ -1032,6 +1332,10 @@ class Controller(QObject):
         super().__init__()
         self.model = Model()
         self.overlay = Overlay(self.model)
+        self.pin = PinnedOverlay(self.model)
+        self.pin.fired.connect(self.on_pin_fire)
+        self.pin.moved.connect(self.on_pin_moved)
+        self.pin_saver = None
         self.sender = Sender()
         self.active = False
         self.enabled = False
@@ -1056,7 +1360,10 @@ class Controller(QObject):
         g.device.connect(self.on_device)
         g.start()
         self.grabber = g
+        global GRABBER
+        GRABBER = g
         self.enabled = True
+        self.refresh_pin()
 
     def turn_off(self):
         if not self.enabled:
@@ -1064,13 +1371,34 @@ class Controller(QObject):
         self.hold.stop()
         self.active = False
         self.overlay.close_globe()
-        self.grabber.stop()          # right-click goes back to the system
+        self.pin.stop()
+        global GRABBER
+        GRABBER = None
+        self.grabber.stop()          # the trigger button goes back to the system
         self.grabber = None
         self.enabled = False
 
     @pyqtSlot(str)
     def on_device(self, kind):
         self.kind = kind
+
+    def refresh_pin(self):
+        """The 'Stays on screen' globe follows the setting (also after Save & apply)."""
+        if STAY_ON and self.enabled and not self.active:
+            self.pin.start(self.kind)
+        else:
+            self.pin.stop()
+
+    @pyqtSlot(object)
+    def on_pin_fire(self, item):
+        QTimer.singleShot(30, lambda: self.sender.fire(item[1]))
+
+    @pyqtSlot(int, int)
+    def on_pin_moved(self, x, y):
+        global STAY_POS
+        STAY_POS = (x, y)
+        if self.pin_saver is not None:
+            self.pin_saver(x, y)
 
     @pyqtSlot(int, int)
     def on_pressed(self, x, y):
@@ -1096,6 +1424,7 @@ class Controller(QObject):
     @pyqtSlot()
     def show_globe(self):
         self.active = True
+        self.pin.stop()
         global DEAD_NOW
         self.scale = scale_for(self.kind)
         inner = inner_for(self.kind)
@@ -1118,12 +1447,24 @@ class Controller(QObject):
         self.model.page = 0           # page and rotation last for one press only
         self.model.rot = 0
         self.overlay.close_globe()
+        self.refresh_pin()
         if item is not None and not is_stairs(item):
             QTimer.singleShot(30, lambda: self.sender.fire(item[1]))
 
 
 # ------------------------------------------------------------------ config
-CONFIG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "ClickersKey")
+def _app_dir():
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(sys.argv[0] or __file__))
+
+
+# Portable mode: a file called portable.txt next to the program keeps all data in a "data" folder there.
+PORTABLE = os.path.exists(os.path.join(_app_dir(), "portable.txt"))
+if PORTABLE:
+    CONFIG_DIR = os.path.join(_app_dir(), "data")
+else:
+    CONFIG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "ClickersKey")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 
 DEFAULT_CONFIG = {'hold_ms': 250,
@@ -1138,6 +1479,11 @@ DEFAULT_CONFIG = {'hold_ms': 250,
  'stairs_transparency': 0,
  'sphere_transparency': 0,
  'font_color': 'dark',
+ 'sphere_texture': '',
+ 'sphere_spotlight': True,
+ 'stay_on_screen': False,
+ 'stay_x': -1,
+ 'stay_y': -1,
  'theme': 'default',
  'theme_file': '',
  'theme_settings': {},
@@ -1153,6 +1499,7 @@ DEFAULT_CONFIG = {'hold_ms': 250,
  'activation_button': 3,
  'recorded': [],
  'toggle_key': 'F9',
+ 'toggle_button': 0,
  'middle_hold': True,
  'middle_hold_ms': 1000,
  'chord_toggle': True,
@@ -1189,7 +1536,7 @@ def auto_label(a):
 
 # ---------------------------------------------------------------- profiles
 # A profile is a named set of actions. "Default" is built in: it always exists,
-# cannot be overwritten and cannot be deleted. Others live in %APPDATA%\ClickersKey\profiles.
+# cannot be overwritten and cannot be deleted. Others live in %APPDATA%\\ClickersKey\\profiles.
 DEFAULT_PROFILE = "Default"
 PROFILE_DIR = os.path.join(CONFIG_DIR, "profiles")
 
@@ -1421,9 +1768,10 @@ def stairs_labels(n_actions):
 # What a theme remembers: its look. (Sizes, timing, keys and actions are shared by all themes.)
 APPEAR_KEYS = ("slot_start", "slot_end", "globe_color", "globe_texture", "globe_transparency",
                "slot_transparency", "stairs_transparency", "sphere_transparency", "font_color",
-               "stairs_color", "sphere_color", "sphere_gap", "stairs_colors")
+               "stairs_color", "sphere_color", "sphere_gap", "stairs_colors",
+               "sphere_texture", "sphere_spotlight")
 EXTRA_LOOK_KEYS = ("slot_transparency", "stairs_transparency", "sphere_transparency", "font_color",
-                   "stairs_color")
+                   "stairs_color", "sphere_spotlight")
 THEME_IDS = [t for t, _ in THEME_LIST] + [t for t, _ in USER_THEME_LIST] + ["custom"]
 
 
@@ -1512,10 +1860,10 @@ BAKED_LOOKS = {'default': {'slot_start': '#000050',
               'stairs_colors': {}},
  'black_lence': {'slot_start': '#ffffff', 'slot_end': '#6f6f6f', 'globe_color': '#000000', 'globe_texture': '', 'globe_transparency': 40, 'slot_transparency': 75, 'stairs_transparency': 75, 'sphere_transparency': 0, 'font_color': 'white', 'stairs_color': '#000000', 'sphere_color': '#000000', 'sphere_gap': 27, 'stairs_colors': {}},
  'blue_badge': {'slot_start': '#00007f', 'slot_end': '#22009d', 'globe_color': '#0000ff', 'globe_texture': '', 'globe_transparency': 0, 'slot_transparency': 0, 'stairs_transparency': 0, 'sphere_transparency': 0, 'font_color': 'white', 'stairs_color': '#190012', 'sphere_color': '#00007f', 'sphere_gap': 36, 'stairs_colors': {}},
- 'cyanslight': {'slot_start': '#000000', 'slot_end': '#0d0d0d', 'globe_color': '#00557f', 'globe_texture': '', 'globe_transparency': 13, 'slot_transparency': 78, 'stairs_transparency': 0, 'sphere_transparency': 0, 'font_color': 'dark', 'stairs_color': '#000000', 'sphere_color': '#00557f', 'sphere_gap': 36, 'stairs_colors': {}},
+ 'cyanslight': {'slot_start': '#000000', 'slot_end': '#0d0d0d', 'globe_color': '#00557f', 'globe_texture': '', 'globe_transparency': 13, 'slot_transparency': 78, 'stairs_transparency': 0, 'sphere_transparency': 0, 'font_color': 'white', 'stairs_color': '#000000', 'sphere_color': '#00557f', 'sphere_gap': 36, 'stairs_colors': {}},
  'picopi': {'slot_start': '#323232', 'slot_end': '#000000', 'globe_color': '#55007f', 'globe_texture': '', 'globe_transparency': 13, 'slot_transparency': 0, 'stairs_transparency': 0, 'sphere_transparency': 0, 'font_color': 'dark', 'stairs_color': '#000000', 'sphere_color': '#aaaaff', 'sphere_gap': 36, 'stairs_colors': {}},
  'purple_ink': {'slot_start': '#38bdf8', 'slot_end': '#7c3aed', 'globe_color': '#5500ff', 'globe_texture': '', 'globe_transparency': 15, 'slot_transparency': 9, 'stairs_transparency': 57, 'sphere_transparency': 0, 'font_color': 'dark', 'stairs_color': '#55ffff', 'sphere_color': '#ffffff', 'sphere_gap': 32, 'stairs_colors': {}},
- 'purple_jet': {'slot_start': '#000000', 'slot_end': '#22009d', 'globe_color': '#5500ff', 'globe_texture': '', 'globe_transparency': 0, 'slot_transparency': 0, 'stairs_transparency': 0, 'sphere_transparency': 0, 'font_color': 'white', 'stairs_color': '#190012', 'sphere_color': '#250039', 'sphere_gap': 36, 'stairs_colors': {}},
+ 'purple_jet': {'slot_start': '#000000', 'slot_end': '#27133b', 'globe_color': '#580fe1', 'globe_texture': '', 'globe_transparency': 8, 'slot_transparency': 0, 'stairs_transparency': 0, 'sphere_transparency': 0, 'font_color': 'white', 'stairs_color': '#190012', 'sphere_color': '#250039', 'sphere_gap': 36, 'stairs_colors': {}},
  'red_coat': {'slot_start': '#681f07', 'slot_end': '#5e1712', 'globe_color': '#aa5500', 'globe_texture': '', 'globe_transparency': 10, 'slot_transparency': 0, 'stairs_transparency': 0, 'sphere_transparency': 0, 'font_color': 'dark', 'stairs_color': '#550000', 'sphere_color': '#ff557f', 'sphere_gap': 36, 'stairs_colors': {}},
  'transparencis': {'slot_start': '#000000', 'slot_end': '#ffffff', 'globe_color': '#ffffff', 'globe_texture': '', 'globe_transparency': 100, 'slot_transparency': 48, 'stairs_transparency': 0, 'sphere_transparency': 0, 'font_color': 'white', 'stairs_color': '#ffffff', 'sphere_color': '#000000', 'sphere_gap': 36, 'stairs_colors': {}},
  'twisted_pie': {'slot_start': '#ff0000', 'slot_end': '#000000', 'globe_color': '#ff00ff', 'globe_texture': '', 'globe_transparency': 8, 'slot_transparency': 0, 'stairs_transparency': 0, 'sphere_transparency': 0, 'font_color': 'white', 'stairs_color': '#190012', 'sphere_color': '#410020', 'sphere_gap': 36, 'stairs_colors': {}},
@@ -1535,8 +1883,27 @@ BAKED_LOOKS = {'default': {'slot_start': '#000050',
             'stairs_colors': {}}}
 
 
+# The Pingpong look before it was replaced. A saved Pingpong that still matches it (nobody
+# changed it) is upgraded to the new look; one the user changed is left alone.
+_OLD_CYAN = {'slot_start': '#000000', 'slot_end': '#0d0d0d', 'globe_color': '#00557f',
+             'globe_transparency': 13, 'slot_transparency': 78, 'stairs_transparency': 0,
+             'sphere_transparency': 0, 'font_color': 'dark', 'sphere_color': '#00557f'}
+_OLD_PINGPONG = {'slot_start': '#38bdf8', 'slot_end': '#7c3aed', 'globe_color': '#5500ff',
+                 'globe_texture': '', 'globe_transparency': 15, 'slot_transparency': 9,
+                 'stairs_transparency': 57, 'sphere_transparency': 0, 'font_color': 'dark',
+                 'stairs_color': '#55ffff', 'sphere_color': '#ffffff', 'sphere_gap': 32,
+                 'stairs_colors': {}}
+
+
+def _is_old_pingpong(e):
+    return all(e.get(k) == v for k, v in _OLD_PINGPONG.items())
+
+
 def baked_look(tid):
-    return json.loads(json.dumps(BAKED_LOOKS.get(tid, BAKED_LOOKS["default"])))
+    d = json.loads(json.dumps(BAKED_LOOKS.get(tid, BAKED_LOOKS["default"])))
+    d.setdefault("sphere_texture", "")
+    d.setdefault("sphere_spotlight", True)
+    return d
 
 
 def clean_appearance(e):
@@ -1546,6 +1913,10 @@ def clean_appearance(e):
             out[k] = e[k]
     if isinstance(e.get("globe_texture"), str):
         out["globe_texture"] = e["globe_texture"]
+    if isinstance(e.get("sphere_texture"), str):
+        out["sphere_texture"] = e["sphere_texture"]
+    if isinstance(e.get("sphere_spotlight"), bool):
+        out["sphere_spotlight"] = e["sphere_spotlight"]
     if isinstance(e.get("globe_transparency"), (int, float)):
         out["globe_transparency"] = max(0, min(100, int(e["globe_transparency"])))
     for k in ("slot_transparency", "stairs_transparency", "sphere_transparency"):
@@ -1580,13 +1951,15 @@ def clean_config(data):
             cfg["actions"] = [clean_action(a) for a in data["actions"] if isinstance(a, dict)]
         if isinstance(data.get("recorded"), list):
             cfg["recorded"] = [clean_action(a) for a in data["recorded"] if isinstance(a, dict)]
-        for k in ("hold_ms", "stairs_rest_ms", "stairs_slot", "size_mouse", "size_touchpad", "inner_mouse", "inner_touchpad", "middle_hold_ms"):
+        for k in ("hold_ms", "stairs_rest_ms", "stairs_slot", "size_mouse", "size_touchpad", "inner_mouse", "inner_touchpad", "middle_hold_ms", "stay_x", "stay_y"):
             if isinstance(data.get(k), int):
                 cfg[k] = data[k]
         if isinstance(data.get("profile"), str) and data["profile"].strip():
             cfg["profile"] = data["profile"].strip()
         if isinstance(data.get("toggle_key"), str):
             cfg["toggle_key"] = data["toggle_key"]
+        if isinstance(data.get("stay_on_screen"), bool):
+            cfg["stay_on_screen"] = data["stay_on_screen"]
         if isinstance(data.get("chord_toggle"), bool):
             cfg["chord_toggle"] = data["chord_toggle"]
         if isinstance(data.get("middle_hold"), bool):
@@ -1596,6 +1969,10 @@ def clean_config(data):
             cfg["activation_button"] = data["activation_button"]
         if cfg["activation_button"] == 2:
             cfg["middle_hold"] = False      # the middle button cannot do both jobs
+            cfg["chord_toggle"] = False     # a touchpad reads Left+Right as a middle press
+        if isinstance(data.get("toggle_button"), int) and data["toggle_button"] >= 8 and \
+                data["toggle_button"] != cfg["activation_button"]:
+            cfg["toggle_button"] = data["toggle_button"]
         if data.get("pointer_mode") in ("auto", "mouse", "touchpad"):
             cfg["pointer_mode"] = data["pointer_mode"]
         for k in ("slot_start", "slot_end", "globe_color", "sphere_color"):
@@ -1608,6 +1985,8 @@ def clean_config(data):
             cfg["theme_file"] = data["theme_file"]
         if isinstance(data.get("globe_texture"), str):
             cfg["globe_texture"] = data["globe_texture"]
+        if isinstance(data.get("sphere_texture"), str):
+            cfg["sphere_texture"] = data["sphere_texture"]
         if isinstance(data.get("globe_transparency"), (int, float)):
             cfg["globe_transparency"] = max(0, min(100, int(data["globe_transparency"])))
         if isinstance(data.get("sphere_gap"), (int, float)):
@@ -1622,6 +2001,15 @@ def clean_config(data):
         if isinstance(data.get("theme_settings"), dict):
             cfg["theme_settings"] = {tid: clean_appearance(e) for tid, e in data["theme_settings"].items()
                                      if tid in THEME_IDS and isinstance(e, dict)}
+        ts = cfg.get("theme_settings") or {}
+        if "pingpong" in ts and _is_old_pingpong(ts["pingpong"]):
+            ts["pingpong"] = clean_appearance(BAKED_LOOKS["pingpong"])
+        if "cyanslight" in ts and all(ts["cyanslight"].get(k) == v for k, v in _OLD_CYAN.items()):
+            ts["cyanslight"]["font_color"] = "white"      # its default font is white now
+        if cfg.get("theme") == "cyanslight" and all(cfg.get(k) == v for k, v in _OLD_CYAN.items()):
+            cfg["font_color"] = "white"
+        if cfg.get("theme") == "pingpong" and _is_old_pingpong(cfg):
+            cfg.update(clean_appearance(BAKED_LOOKS["pingpong"]))
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     return cfg
@@ -1637,21 +2025,27 @@ def read_theme_file(path):
         data = json.load(f)
     if not isinstance(data, dict):
         raise ValueError("not a theme file")
-    known = set(APPEAR_KEYS) | {"stairs_color", "texture_png"}
+    known = set(APPEAR_KEYS) | {"stairs_color", "texture_png", "sphere_texture_png"}
     if not any(k in data for k in known):
         raise ValueError("not a theme file")
     look = clean_appearance(data)
     look["globe_texture"] = ""
-    img = None
-    if isinstance(data.get("texture_png"), str):
-        try:
-            img = QImage.fromData(base64.b64decode(data["texture_png"]))
-        except Exception:
-            img = None
-        if img is not None and img.isNull():
-            img = None
+    look["sphere_texture"] = ""
+
+    def _img(key):
+        im = None
+        if isinstance(data.get(key), str):
+            try:
+                im = QImage.fromData(base64.b64decode(data[key]))
+            except Exception:
+                im = None
+            if im is not None and im.isNull():
+                im = None
+        return im
+    img = _img("texture_png")
+    simg = _img("sphere_texture_png")
     name = data.get("name") if isinstance(data.get("name"), str) else ""
-    return look, img, name.strip() or os.path.basename(path)
+    return look, img, name.strip() or os.path.basename(path), simg
 
 
 def theme_texture_path(tid):
@@ -1659,11 +2053,17 @@ def theme_texture_path(tid):
                         else "globe_texture_%s.png" % tid)
 
 
+def sphere_texture_path(tid):
+    return os.path.join(CONFIG_DIR, "sphere_texture.png" if tid == "default"
+                        else "sphere_texture_%s.png" % tid)
+
+
 def export_data(cfg):
     """The settings as one portable dict: textures and saved profiles travel inside it."""
     import base64
     data = json.loads(json.dumps(cfg))
     tex = {}
+    stex = {}
     ts = data.get("theme_settings", {})
     for tid, e in ts.items():
         pth = e.get("globe_texture")
@@ -1671,8 +2071,15 @@ def export_data(cfg):
             with open(pth, "rb") as f:
                 tex[tid] = base64.b64encode(f.read()).decode("ascii")
         e["globe_texture"] = ""
+        spth = e.get("sphere_texture")
+        if spth and os.path.isfile(spth):
+            with open(spth, "rb") as f:
+                stex[tid] = base64.b64encode(f.read()).decode("ascii")
+        e["sphere_texture"] = ""
     data["globe_texture"] = ""
+    data["sphere_texture"] = ""
     data["textures"] = tex
+    data["sphere_textures"] = stex
     profs = {}
     for n in list_profiles():
         if n != DEFAULT_PROFILE:
@@ -1702,12 +2109,27 @@ def import_data(data):
         pth = theme_texture_path(tid)
         if img.save(pth, "PNG"):
             ts.setdefault(tid, factory_appearance())["globe_texture"] = pth
+    stex_in = data.get("sphere_textures") if isinstance(data.get("sphere_textures"), dict) else {}
+    for tid, b64 in stex_in.items():
+        if tid not in THEME_IDS or not isinstance(b64, str):
+            continue
+        try:
+            img = QImage.fromData(base64.b64decode(b64))
+        except Exception:
+            continue
+        if img.isNull():
+            continue
+        pth = sphere_texture_path(tid)
+        if img.save(pth, "PNG"):
+            ts.setdefault(tid, factory_appearance())["sphere_texture"] = pth
     act = cfg.get("theme", "default")
     if act in ts:                                   # top-level look = the active theme's look
         for k in APPEAR_KEYS:
             cfg[k] = json.loads(json.dumps(ts[act][k]))
     elif not tex:
         cfg["globe_texture"] = cfg["globe_texture"] if os.path.isfile(cfg["globe_texture"]) else ""
+    if act not in ts and not stex_in:
+        cfg["sphere_texture"] = cfg["sphere_texture"] if os.path.isfile(cfg["sphere_texture"]) else ""
     if isinstance(data.get("profiles"), dict):
         for n, a in data["profiles"].items():
             if isinstance(n, str) and n.strip() and n.strip().lower() != DEFAULT_PROFILE.lower() \
@@ -1742,11 +2164,13 @@ def action_tuple(a):
 def apply_config(cfg):
     """Pushes a config into the running app (no restart needed)."""
     global ACTIONS, PAGES, HOLD_MS, DWELL_MS, STYLE, SIZE_MOUSE, SIZE_TOUCH, POINTER_MODE, STAIRS_RANK
-    global INNER_MOUSE, INNER_TOUCH, ACT_BUTTON
+    global INNER_MOUSE, INNER_TOUCH, ACT_BUTTON, STAY_ON, STAY_POS
+    STAY_ON = bool(cfg.get("stay_on_screen", False))
+    STAY_POS = (int(cfg.get("stay_x", -1)), int(cfg.get("stay_y", -1)))
     HOLD_MS = max(80, min(1000, int(cfg["hold_ms"])))
     DWELL_MS = max(0, min(1000, int(cfg["stairs_rest_ms"])))
-    SIZE_MOUSE = max(50, min(300, int(cfg.get("size_mouse", 100))))
-    SIZE_TOUCH = max(50, min(300, int(cfg.get("size_touchpad", 125))))
+    SIZE_MOUSE = max(30, min(300, int(cfg.get("size_mouse", 100))))
+    SIZE_TOUCH = max(30, min(300, int(cfg.get("size_touchpad", 125))))
     INNER_MOUSE = max(0, min(INNER_MAX, int(cfg.get("inner_mouse", 0))))
     INNER_TOUCH = max(0, min(INNER_MAX, int(cfg.get("inner_touchpad", 0))))
     POINTER_MODE = cfg.get("pointer_mode", "auto")
@@ -1874,8 +2298,9 @@ class CropCanvas(QWidget):
     """Shows a picture with a circular crop overlay. Drag inside the circle to move it,
     drag its edge (or use the mouse wheel) to resize it."""
 
-    def __init__(self):
+    def __init__(self, aspect=1.0):
         super().__init__()
+        self.aspect = float(aspect)                 # 1 = circle, 1.5 = oval (width : height)
         self.setMinimumSize(480, 380)
         self.setMouseTracking(True)
         self.img = None
@@ -1887,7 +2312,7 @@ class CropCanvas(QWidget):
 
     def set_image(self, img):
         self.img = img
-        self.r = min(img.width(), img.height()) / 2.0
+        self.r = min(img.width() / 2.0, img.height() * self.aspect / 2.0)   # r = half the width
         self.cx = img.width() / 2.0
         self.cy = img.height() / 2.0
         self._disp = None
@@ -1904,9 +2329,10 @@ class CropCanvas(QWidget):
 
     def _clamp(self):
         w, h = self.img.width(), self.img.height()
-        self.r = max(16.0, min(self.r, min(w, h) / 2.0))
+        self.r = max(16.0, min(self.r, min(w / 2.0, h * self.aspect / 2.0)))
+        ry = self.r / self.aspect
         self.cx = max(self.r, min(self.cx, w - self.r))
-        self.cy = max(self.r, min(self.cy, h - self.r))
+        self.cy = max(ry, min(self.cy, h - ry))
 
     def _to_img(self, pos):
         s, ox, oy = self._fit()
@@ -1931,8 +2357,9 @@ class CropCanvas(QWidget):
             self._disp_key = key
         dr = QRectF(ox, oy, self.img.width() * s, self.img.height() * s)
         qp.drawPixmap(dr.topLeft(), self._disp)
-        circ = QRectF(ox + (self.cx - self.r) * s, oy + (self.cy - self.r) * s,
-                      2 * self.r * s, 2 * self.r * s)
+        ry = self.r / self.aspect
+        circ = QRectF(ox + (self.cx - self.r) * s, oy + (self.cy - ry) * s,
+                      2 * self.r * s, 2 * ry * s)
         dim = QPainterPath()
         dim.addRect(dr)
         hole = QPainterPath()
@@ -1945,7 +2372,7 @@ class CropCanvas(QWidget):
         qp.drawEllipse(circ.adjusted(-1.5, -1.5, 1.5, 1.5))
         k = math.radians(45)                           # resize grip
         gp = QPointF(circ.center().x() + math.cos(k) * circ.width() / 2,
-                     circ.center().y() + math.sin(k) * circ.width() / 2)
+                     circ.center().y() + math.sin(k) * circ.height() / 2)
         qp.setBrush(QColor(255, 255, 255))
         qp.setPen(QPen(QColor(0, 0, 0, 160), 1))
         qp.drawEllipse(gp, 5, 5)
@@ -1954,7 +2381,7 @@ class CropCanvas(QWidget):
     def _hit(self, pos):
         s, ox, oy = self._fit()
         ix, iy = self._to_img(pos)
-        d = math.hypot(ix - self.cx, iy - self.cy) * s
+        d = math.hypot(ix - self.cx, (iy - self.cy) * self.aspect) * s
         rs = self.r * s
         if abs(d - rs) <= 10:
             return "resize"
@@ -1981,7 +2408,7 @@ class CropCanvas(QWidget):
         if self.drag == "move":
             self.cx, self.cy = ix + self.grab_dx, iy + self.grab_dy
         else:
-            self.r = math.hypot(ix - self.cx, iy - self.cy)
+            self.r = math.hypot(ix - self.cx, (iy - self.cy) * self.aspect)
         self._clamp()
         self.update()
 
@@ -1996,7 +2423,14 @@ class CropCanvas(QWidget):
         self.update()
 
     def crop(self):
-        """The circle's square as a TEX_SIZE image with transparent corners."""
+        """The circle's square as a TEX_SIZE image with transparent corners (globe), or the
+        oval's rectangle as a small SPH_TEX_W x SPH_TEX_H picture (sphere)."""
+        if self.aspect != 1.0:
+            ry = self.r / self.aspect
+            part = self.img.copy(int(round(self.cx - self.r)), int(round(self.cy - ry)),
+                                 int(round(2 * self.r)), int(round(2 * ry)))
+            return part.scaled(SPH_TEX_W, SPH_TEX_H, Qt.IgnoreAspectRatio,
+                               Qt.SmoothTransformation).convertToFormat(QImage.Format_ARGB32)
         side = int(round(2 * self.r))
         sq = self.img.copy(int(round(self.cx - self.r)), int(round(self.cy - self.r)), side, side)
         sq = sq.scaled(TEX_SIZE, TEX_SIZE, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
@@ -2016,17 +2450,18 @@ class CropCanvas(QWidget):
 class TextureDialog(QDialog):
     """Globe texture window: Load image, a circular crop overlay, OK."""
 
-    def __init__(self, parent, existing=None):
+    def __init__(self, parent, existing=None, title="Globe texture", aspect=1.0):
         super().__init__(parent)
-        self.setWindowTitle("Globe texture")
+        self.setWindowTitle(title)
         self.result_image = None
         self.removed = False
         self.btn_load = QPushButton("Load image")
         self.btn_load.clicked.connect(self.load_image)
         self.lb_file = QLabel("")
         self.lb_file.setStyleSheet("color:#888;")
-        self.canvas = CropCanvas()
-        hint = QLabel("Drag inside the circle to move it, drag its edge or scroll to resize.")
+        self.canvas = CropCanvas(aspect)
+        hint = QLabel("Drag inside the %s to move it, drag its edge or scroll to resize." %
+                      ("circle" if aspect == 1.0 else "oval"))
         hint.setStyleSheet("color:#888;")
         self.btn_remove = QPushButton("Remove texture")
         self.btn_remove.clicked.connect(self.remove_texture)
@@ -2256,7 +2691,7 @@ class SettingsWindow(QWidget):
         self.ed_title = QLineEdit()
         self.ed_title.setPlaceholderText("Title")
         self.ed_cmd = QLineEdit()
-        self.ed_cmd.setPlaceholderText("Command, e.g. gnome-system-monitor")
+        self.ed_cmd.setPlaceholderText("Command, e.g. taskmgr")
         crow = QHBoxLayout()
         crow.addWidget(self.ed_title, 1)
         crow.addWidget(self.ed_cmd, 2)
@@ -2301,6 +2736,7 @@ class SettingsWindow(QWidget):
         self.sp_page_b.setRange(1, 1)
         right.addWidget(self.preview_b, 0, Qt.AlignHCenter)
         right.addWidget(self.sp_page_b, 0, Qt.AlignHCenter)
+        right.addStretch(1)                             # equal space above and below the preview
 
         main = QHBoxLayout(w)
         main.addLayout(left, 1)
@@ -2422,7 +2858,7 @@ class SettingsWindow(QWidget):
         self.lb_touch = QLabel()
         for sl, val, lb, kind in ((self.sl_mouse, cfg["size_mouse"], self.lb_mouse, "mouse"),
                                   (self.sl_touch, cfg["size_touchpad"], self.lb_touch, "touchpad")):
-            sl.setRange(60, 220)
+            sl.setRange(30, 220)
             sl.setValue(val)
             lb.setMinimumWidth(48)
             lb.setText("%d%%" % val)
@@ -2480,6 +2916,8 @@ class SettingsWindow(QWidget):
         tbox = QGroupBox("Timing")
         tbox.setLayout(tform)
         self.act_button = int(cfg.get("activation_button", 3))
+        self.toggle_button = int(cfg.get("toggle_button", 0))
+        self.tbtn_recorder = None
         self.btn_recorder = None
         self.ed_btn = QLineEdit(btn_name(self.act_button))
         self.ed_btn.setReadOnly(True)
@@ -2498,7 +2936,16 @@ class SettingsWindow(QWidget):
         btn_row.addWidget(self.ed_btn, 1)
         btn_row.addWidget(self.btn_btn_rec)
         btn_row.addWidget(self.btn_btn_reset)
-        act_row = btn_row
+        self.ck_stay = QCheckBox("Stays on screen")
+        self.ck_stay.setChecked(bool(cfg.get("stay_on_screen", False)))
+        self.ck_stay.setToolTip("The globe stays on the screen without its spheres.\n"
+                                "Hover it and the spheres appear (after 'Hold before the globe "
+                                "appears'); left click fires one, the wheel hops the actions.\n"
+                                "Press it and drag with the left button to move it anywhere.")
+        act_row = QVBoxLayout()
+        act_row.setSpacing(0)
+        act_row.addLayout(btn_row)
+        act_row.addWidget(self.ck_stay)
         act_box = QGroupBox("Activation")
         act_box.setLayout(act_row)
 
@@ -2583,9 +3030,21 @@ class SettingsWindow(QWidget):
                             "%+d" % (self.sl_gap.value() - SPHERE_GAP_DEFAULT))
         srow3 = QHBoxLayout()
         srow3.addWidget(self.c_sphere)
-        sph_hint = QLabel("Label background (stays see-through).")
+        sph_hint = QLabel("Label background")
         sph_hint.setToolTip("The stairs sphere keeps its own color, taken from Stairs color.")
-        srow3.addWidget(sph_hint, 1)
+        srow3.addWidget(sph_hint)
+        srow3.addSpacing(40)
+        self.stex_path = cfg.get("sphere_texture", "") or ""
+        self.stex_pixmap = load_texture(self.stex_path)
+        self.stex_image = None                     # a new crop waiting to be saved
+        self.stex_dirty = False
+        self.c_stex = TextureCircle(self.stex_pixmap)
+        self.c_stex.setToolTip("Click to choose a picture for the sphere")
+        self.c_stex.clicked.connect(self.pick_sphere_texture)
+        lb_stex = QLabel("Sphere Texture")
+        srow3.addWidget(self.c_stex)
+        srow3.addWidget(lb_stex)
+        srow3.addStretch(1)
         drow = QHBoxLayout()
         drow.addWidget(QLabel("Distance:  near"))
         drow.addWidget(self.sl_gap, 1)
@@ -2594,10 +3053,11 @@ class SettingsWindow(QWidget):
         self.sl_gap.setToolTip("The middle mark is the default distance")
         sph_box = QGroupBox("Sphere color and distance  (middle mark = default distance)")
         sph_lay = QVBoxLayout(sph_box)
+        sph_lay.setSpacing(2)
         sph_lay.addLayout(srow3)
         sph_lay.addLayout(drow)
         self.sl_sphere_t, prow = self.make_transp(cfg.get("sphere_transparency", 0),
-                                                  "0% = as it looks now, 100% = invisible", 130)
+                                                  "0% = solid block, 100% = invisible", 130)
         prow.insertWidget(0, QLabel("Transparency:"))
         sph_lay.addLayout(prow)
         self.rb_font_white = QRadioButton("White")
@@ -2611,6 +3071,12 @@ class SettingsWindow(QWidget):
         frow.addWidget(QLabel("Font color:"))
         frow.addWidget(self.rb_font_white)
         frow.addWidget(self.rb_font_dark)
+        frow.addSpacing(40)
+        self.ck_spot = QCheckBox("Spotlight")
+        self.ck_spot.setChecked(bool(cfg.get("sphere_spotlight", True)))
+        self.ck_spot.setToolTip("Ticked = soft glowing edge on the spheres; unticked = plain crisp spheres")
+        self.ck_spot.toggled.connect(lambda _c: self.update_preview())
+        frow.addWidget(self.ck_spot)
         frow.addStretch(1)
         sph_lay.addLayout(frow)
         left.addWidget(sph_box)
@@ -2631,8 +3097,23 @@ class SettingsWindow(QWidget):
         self.sp_middle.setSingleStep(100)
         self.sp_middle.setSuffix(" ms")
         self.sp_middle.setValue(cfg["middle_hold_ms"])
+        self.ed_tbtn = QLineEdit(btn_name(self.toggle_button) if self.toggle_button else "")
+        self.ed_tbtn.setReadOnly(True)
+        self.ed_tbtn.setPlaceholderText("none  (a side or gaming mouse button)")
+        self.ed_tbtn.setToolTip("Turn ClickersKey on / off with an extra mouse button, for example a "
+                                "side button or a gaming mouse button.\nThe button then does only "
+                                "this. Left, right and middle cannot be used.")
+        self.btn_rec_tbtn = QPushButton("Record")
+        self.btn_rec_tbtn.clicked.connect(self.toggle_tbtn_record)
+        self.btn_clr_tbtn = QPushButton("Clear")
+        self.btn_clr_tbtn.clicked.connect(self.clear_tbtn)
+        trow = QHBoxLayout()
+        trow.addWidget(self.ed_tbtn, 1)
+        trow.addWidget(self.btn_rec_tbtn)
+        trow.addWidget(self.btn_clr_tbtn)
         oform = QFormLayout()
         oform.addRow("Shortcut key", hrow)
+        oform.addRow("Mouse button", trow)
         oform.addRow(self.ck_middle)
         oform.addRow("Hold time", self.sp_middle)
         self.ck_chord = QCheckBox("Single Left+Right click at instant")
@@ -2647,6 +3128,7 @@ class SettingsWindow(QWidget):
         if self.act_button == 2:
             self.ck_middle.setChecked(False)
         self.sp_middle.setEnabled(self.ck_middle.isChecked())
+        self.apply_act_rules()
         obox = QGroupBox("Turn on / off")
         obox.setLayout(oform)
 
@@ -2686,11 +3168,12 @@ class SettingsWindow(QWidget):
         for cc in (self.c_start, self.c_end, self.c_globe):
             cc.changed.connect(self.update_preview)
 
-        left.setSpacing(3)
+        left.setSpacing(1)
         right.setSpacing(3)
         for g in w.findChildren(QGroupBox):
             if g.layout() is not None:
                 g.layout().setContentsMargins(8, 3, 8, 5)
+        act_box.layout().setContentsMargins(8, 3, 8, 1)
         main = QHBoxLayout(w)
         main.addLayout(left, 1)
         main.addLayout(right)
@@ -2725,6 +3208,11 @@ class SettingsWindow(QWidget):
         e = {k: d.get(k, DEFAULT_CONFIG[k]) for k in
              ("slot_start", "slot_end", "globe_color", "globe_transparency", "sphere_color",
               "sphere_gap") + EXTRA_LOOK_KEYS}
+        spath = d.get("sphere_texture", "") or ""
+        e["stex_path"] = spath
+        e["stex_pixmap"] = load_texture(spath)
+        e["stex_image"] = None
+        e["stex_dirty"] = False
         e["stairs_colors"] = dict(d.get("stairs_colors") or {})
         e["tex_path"] = path
         e["tex_pixmap"] = load_texture(path)
@@ -2751,6 +3239,9 @@ class SettingsWindow(QWidget):
         e["stairs_colors"] = sc
         e["tex_path"], e["tex_pixmap"] = self.tex_path, self.tex_pixmap
         e["tex_image"], e["tex_dirty"] = self.tex_image, self.tex_dirty
+        e["sphere_spotlight"] = self.ck_spot.isChecked()
+        e["stex_path"], e["stex_pixmap"] = self.stex_path, self.stex_pixmap
+        e["stex_image"], e["stex_dirty"] = self.stex_image, self.stex_dirty
 
     def apply_theme(self, tid):
         """Shows the look remembered for theme `tid` in the Customization widgets."""
@@ -2771,6 +3262,12 @@ class SettingsWindow(QWidget):
         self.tex_path, self.tex_pixmap = e["tex_path"], e["tex_pixmap"]
         self.tex_image, self.tex_dirty = e["tex_image"], e["tex_dirty"]
         self.c_tex.set_pixmap(self.tex_pixmap)
+        self.ck_spot.blockSignals(True)
+        self.ck_spot.setChecked(bool(e.get("sphere_spotlight", True)))
+        self.ck_spot.blockSignals(False)
+        self.stex_path, self.stex_pixmap = e["stex_path"], e["stex_pixmap"]
+        self.stex_image, self.stex_dirty = e["stex_image"], e["stex_dirty"]
+        self.c_stex.set_pixmap(self.stex_pixmap)
         self.update_preview()
 
     def switch_theme(self, new):
@@ -2792,6 +3289,7 @@ class SettingsWindow(QWidget):
         tid = self.cur_theme
         e = self.new_entry(baked_look(tid))
         e["tex_dirty"] = True                       # its texture (if any) goes too
+        e["stex_dirty"] = True
         self.theme_store[tid] = e
         self.apply_theme(tid)
 
@@ -2804,7 +3302,8 @@ class SettingsWindow(QWidget):
              "stairs_transparency": self.sl_stairs_t.value(),
              "sphere_transparency": self.sl_sphere_t.value(),
              "font_color": "dark" if self.rb_font_dark.isChecked() else "white",
-             "sphere_color": self.c_sphere.color.name(), "sphere_gap": self.sl_gap.value()}
+             "sphere_color": self.c_sphere.color.name(), "sphere_gap": self.sl_gap.value(),
+             "sphere_spotlight": self.ck_spot.isChecked()}
         if self.stairs_widgets:                      # a theme file holds one colour for all stairs
             d["stairs_color"] = self.stairs_widgets[0][1].color.name()
         else:
@@ -2815,6 +3314,12 @@ class SettingsWindow(QWidget):
             buf.open(QIODevice.WriteOnly)
             self.tex_pixmap.save(buf, "PNG")
             d["texture_png"] = base64.b64encode(bytes(buf.data())).decode("ascii")
+        if self.stex_pixmap is not None:
+            import base64
+            buf2 = QBuffer()
+            buf2.open(QIODevice.WriteOnly)
+            self.stex_pixmap.save(buf2, "PNG")
+            d["sphere_texture_png"] = base64.b64encode(bytes(buf2.data())).decode("ascii")
         return d
 
     def save_theme_file(self):
@@ -2845,7 +3350,7 @@ class SettingsWindow(QWidget):
         if not path:
             return
         try:
-            look, img, name = read_theme_file(path)
+            look, img, name, simg = read_theme_file(path)
         except (OSError, ValueError):
             QMessageBox.warning(self, "ClickersKey", "That file is not a ClickersKey theme file.")
             return
@@ -2860,6 +3365,13 @@ class SettingsWindow(QWidget):
         else:
             e["tex_pixmap"] = None
             e["tex_path"] = ""
+        e["stex_dirty"] = True
+        if simg is not None:
+            e["stex_image"] = simg
+            e["stex_pixmap"] = QPixmap.fromImage(simg)
+        else:
+            e["stex_pixmap"] = None
+            e["stex_path"] = ""
         self.theme_store["custom"] = e
         self.theme_file = path
         self.set_theme("custom")
@@ -2888,6 +3400,44 @@ class SettingsWindow(QWidget):
         self.tex_dirty = True
         self.c_tex.set_pixmap(self.tex_pixmap)
         self.update_preview()
+
+    def pick_sphere_texture(self):
+        if self.stex_image is not None:
+            existing = self.stex_image
+        elif self.stex_pixmap is not None:
+            existing = self.stex_pixmap.toImage()
+        else:
+            existing = None
+        dlg = TextureDialog(self, existing, "Sphere texture", SPH_ASPECT)
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        if dlg.removed:
+            self.stex_image, self.stex_pixmap = None, None
+        else:
+            self.stex_image = dlg.result_image
+            self.stex_pixmap = QPixmap.fromImage(self.stex_image)
+        self.stex_dirty = True
+        self.c_stex.set_pixmap(self.stex_pixmap)
+        self.update_preview()
+
+    def persist_sphere_texture(self, tid, e):
+        """Writes theme tid's sphere texture to the config folder if it changed; returns its path."""
+        path = sphere_texture_path(tid)
+        if e["stex_dirty"]:
+            e["stex_dirty"] = False
+            if e["stex_pixmap"] is None:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+                e["stex_path"] = ""
+            else:
+                os.makedirs(CONFIG_DIR, exist_ok=True)
+                if e["stex_image"] is not None and e["stex_image"].save(path, "PNG"):
+                    e["stex_path"] = path
+            e["stex_image"] = None
+            _tex_cache.clear()
+        return e["stex_path"]
 
     def persist_texture(self, tid, e):
         """Writes theme tid's texture to the config folder if it changed; returns its path."""
@@ -2963,9 +3513,11 @@ class SettingsWindow(QWidget):
                "font_color": "dark" if self.rb_font_dark.isChecked() else "white",
                "stairs_color": self.stairs_base,
                "sphere_color": self.c_sphere.color.name(), "sphere_gap": self.sl_gap.value(),
+               "sphere_spotlight": self.ck_spot.isChecked(),
                "stairs_colors": {lb: cc.color.name() for lb, cc in self.stairs_widgets}}
         st = Style(cfg)
         st.tex = self.tex_pixmap
+        st.stex = self.stex_pixmap
         return st
 
     def mirror_page(self, v):
@@ -3094,10 +3646,16 @@ class SettingsWindow(QWidget):
 
     # ================= actions box and profiles
     def apply_act_rules(self):
-        """The middle button as globe trigger rules out the long middle hold."""
-        if self.act_button == 2:
-            self.ck_middle.setChecked(False)
-        self.sp_middle.setEnabled(self.ck_middle.isChecked())
+        """The middle button as globe trigger rules out both other ways of using the buttons:
+        the long middle hold, and Left+Right together (a touchpad reads that as a middle press)."""
+        mid = (self.act_button == 2)
+        if mid:
+            self.ck_chord.setChecked(False)
+        self.ck_chord.setEnabled(not mid)
+        self.ck_chord.setToolTip(
+            "Press the left and right mouse buttons together to turn ClickersKey on or off at once"
+            + ("\nNot available while the middle wheel button opens the globe: a touchpad reads "
+               "Left+Right as a middle press. Use the shortcut key or the tray icon." if mid else ""))
 
     def middle_hold_clicked(self, on):
         if on and self.act_button == 2:
@@ -3128,6 +3686,43 @@ class SettingsWindow(QWidget):
         self.ed_btn.setText("Press the mouse button...")
         r.start()
 
+    def toggle_tbtn_record(self):
+        if self.tbtn_recorder is not None:
+            self.stop_tbtn_record()
+            return
+        self.hotkey_pause(True)                 # let go of the button so it can be recorded
+        r = ButtonRecorder(extra_only=True)
+        r.got.connect(self.tbtn_got)
+        r.note.connect(self.ed_tbtn.setText)
+        r.cancelled.connect(lambda _t: self.stop_tbtn_record())
+        self.tbtn_recorder = r
+        self.btn_rec_tbtn.setText("Cancel")
+        self.ed_tbtn.setText("Press the mouse button...")
+        r.start()
+
+    def stop_tbtn_record(self):
+        if self.tbtn_recorder is not None:
+            r, self.tbtn_recorder = self.tbtn_recorder, None
+            r.stop()
+            self.hotkey_pause(False)
+        self.btn_rec_tbtn.setText("Record")
+        self.ed_tbtn.setText(btn_name(self.toggle_button) if self.toggle_button else "")
+
+    @pyqtSlot(int)
+    def tbtn_got(self, n):
+        if n == self.act_button:
+            self.stop_tbtn_record()
+            self.ed_tbtn.setText("Already opens the globe")
+            QTimer.singleShot(2000, lambda: self.tbtn_recorder is None and self.ed_tbtn.setText(
+                btn_name(self.toggle_button) if self.toggle_button else ""))
+            return
+        self.toggle_button = n
+        self.stop_tbtn_record()
+
+    def clear_tbtn(self):
+        self.toggle_button = 0
+        self.stop_tbtn_record()
+
     def stop_btn_record(self):
         global RECORDING_BTN
         RECORDING_BTN = False
@@ -3139,8 +3734,15 @@ class SettingsWindow(QWidget):
     @pyqtSlot(int)
     def btn_got(self, n):
         self.stop_btn_record()
+        if n == self.toggle_button:
+            self.ed_btn.setText("Already turns on / off")
+            QTimer.singleShot(2000, lambda: self.btn_recorder is None and
+                              self.ed_btn.setText(btn_name(self.act_button)))
+            return
         self.act_button = n
         self.ed_btn.setText(btn_name(n))
+        if n == 2:                                  # the middle button now opens the globe
+            self.ck_middle.setChecked(False)
         self.apply_act_rules()
 
     @pyqtSlot(str)
@@ -3386,15 +3988,20 @@ class SettingsWindow(QWidget):
                        "sphere_transparency": e["sphere_transparency"],
                        "font_color": e["font_color"], "stairs_color": e["stairs_color"],
                        "sphere_color": e["sphere_color"], "sphere_gap": e["sphere_gap"],
+                       "sphere_texture": self.persist_sphere_texture(tid, e),
+                       "sphere_spotlight": bool(e.get("sphere_spotlight", True)),
                        "stairs_colors": dict(e["stairs_colors"])}
         act = ts[self.cur_theme]
         self.tex_path, self.tex_image, self.tex_dirty = act["globe_texture"], None, False
+        self.stex_path, self.stex_image, self.stex_dirty = act["sphere_texture"], None, False
         cfg = {"hold_ms": self.sp_hold.value(), "stairs_rest_ms": self.sp_dwell.value(),
                "stairs_slot": self.cb_stairs.currentData(),
                "slot_start": self.c_start.color.name(),
                "slot_end": self.c_end.color.name(),
                "globe_color": self.c_globe.color.name(),
                "globe_texture": act["globe_texture"],
+               "sphere_texture": act["sphere_texture"],
+               "sphere_spotlight": act["sphere_spotlight"],
                "theme": self.cur_theme, "theme_file": self.theme_file,
                "theme_settings": ts,
                "slot_transparency": act["slot_transparency"],
@@ -3405,14 +4012,16 @@ class SettingsWindow(QWidget):
                "sphere_color": self.c_sphere.color.name(), "sphere_gap": self.sl_gap.value(),
                "stairs_colors": {lb: cc.color.name() for lb, cc in self.stairs_widgets},
                "toggle_key": self.ed_toggle.text().strip(),
+               "stay_on_screen": self.ck_stay.isChecked(),
                "middle_hold": self.ck_middle.isChecked() and self.act_button != 2,
-               "chord_toggle": self.ck_chord.isChecked(),
+               "chord_toggle": self.ck_chord.isChecked() and self.act_button != 2,
                "middle_hold_ms": self.sp_middle.value(),
                "size_mouse": self.sl_mouse.value(), "size_touchpad": self.sl_touch.value(),
                "inner_mouse": self.sl_in_mouse.value(), "inner_touchpad": self.sl_in_touch.value(),
                "pointer_mode": self.cb_mode.currentData(),
                "profile": self.profile_name,
                "activation_button": self.act_button,
+               "toggle_button": self.toggle_button,
                "recorded": [json.loads(json.dumps(a)) for a in self.recorded],
                "actions": [dict(a) for a in self.items]}
         return cfg
@@ -3427,7 +4036,8 @@ class SettingsWindow(QWidget):
         if cur is None:
             return
         data = {k: cur[k] for k in ("actions", "stairs_slot", "recorded", "profile") if k in cur}
-        for f in glob.glob(os.path.join(CONFIG_DIR, "globe_texture*.png")):
+        for f in (glob.glob(os.path.join(CONFIG_DIR, "globe_texture*.png")) +
+                  glob.glob(os.path.join(CONFIG_DIR, "sphere_texture*.png"))):
             try:
                 os.remove(f)
             except OSError:
@@ -3441,29 +4051,32 @@ class SettingsWindow(QWidget):
         box.setIcon(QMessageBox.NoIcon)
         box.setTextFormat(Qt.RichText)
         box.setText(
-            "<b>ClickersKey</b> %s<br><i>Hold right-click, flick, release.</i><br><br>"
-            "Your few most-used keys, one flick away from the mouse.<br><ul>"
+            "<b>ClickersKey</b> %s<br>"
+            "<i>Hold right-click, flick, release.</i><br><br>"
+            "Your few most-used keys, one flick away from the mouse.<br>"
+            "<ul>"
             "<li><b>One gesture:</b> hold the right button, flick toward a slot on the globe, "
             "release to fire it. Release in the middle to cancel.</li>"
             "<li><b>Keys, shortcuts and commands:</b> F11, Esc, Alt+Tab, your own commands, "
             "or a recorded click.</li>"
             "<li><b>Clipboard history:</b> slots can paste your last copied items.</li>"
-            "<li><b>More than six?</b> Use the stairs slot for the next page, or turn the mouse "
-            "wheel to rotate the actions.</li>"
+            "<li><b>More than six?</b> Use the stairs slot for the next page, "
+            "or turn the mouse wheel to rotate the actions.</li>"
             "<li><b>Mouse or touchpad:</b> the globe size follows the device you use.</li>"
             "<li><b>Your look:</b> colours, transparency, textures and ready-made themes.</li>"
-            "<li><b>Always at hand:</b> turn it on or off with a key, the middle button, or "
-            "Left+Right together.</li></ul>"
+            "<li><b>Always at hand:</b> turn it on or off with a key, the middle button, "
+            "or Left+Right together.</li>"
+            "</ul>"
             "Made by Ibrahim.<br><br>"
             "Copyright &copy; 2026 Ibrahim<br>"
             "License: GNU General Public License v3 or later (GPL-3.0-or-later).<br>"
             "<small>This program comes with ABSOLUTELY NO WARRANTY. It is free software: "
             "you may redistribute and modify it under the terms of the GPL.</small>" % APP_VERSION)
-        lic = box.addButton("License...", QMessageBox.HelpRole)   # sits right of OK
+        lic_btn = box.addButton("License...", QMessageBox.ActionRole)
         box.addButton(QMessageBox.Ok)
         box.setDefaultButton(box.button(QMessageBox.Ok))
         box.exec_()
-        if box.clickedButton() is lic:
+        if box.clickedButton() is lic_btn:
             self.show_license()
 
     def show_license(self):
@@ -3545,6 +4158,7 @@ class SettingsWindow(QWidget):
     def closeEvent(self, ev):
         ev.ignore()               # closing only hides it: the app lives in the tray
         self.stop_btn_record()
+        self.stop_tbtn_record()
         self.ed_btn.setText(btn_name(self.act_button))
         if self.recording:
             self.toggle_record()
@@ -3588,6 +4202,14 @@ def make_icon(on):
     return icon
 
 
+def make_icon_files(root):
+    """Writes the app icon as PNGs into <root>/<size>x<size>/apps/clickerskey.png (used by build.sh)."""
+    for sz in (16, 22, 24, 32, 48, 64, 128, 256):
+        d = os.path.join(root, "%dx%d" % (sz, sz), "apps")
+        os.makedirs(d, exist_ok=True)
+        draw_icon(sz, True).save(os.path.join(d, "clickerskey.png"), "PNG")
+
+
 def make_ico_file(path):
     """Writes the app icon as a multi-size .ico (used by build.bat for the .exe and installer)."""
     import struct
@@ -3607,22 +4229,15 @@ def make_ico_file(path):
         f.write(out + b"".join(pngs))
 
 
-def make_icon_files(root):
-    """Writes the app icon as PNGs into <root>/<size>x<size>/apps/clickerskey.png (used by build.sh)."""
-    for sz in (16, 22, 24, 32, 48, 64, 128, 256):
-        d = os.path.join(root, "%dx%d" % (sz, sz), "apps")
-        os.makedirs(d, exist_ok=True)
-        draw_icon(sz, True).save(os.path.join(d, "clickerskey.png"), "PNG")
-
-
 class ButtonRecorder(QObject):
     """Waits for the mouse button the person presses next (right or a side button)."""
     got = pyqtSignal(int)
     note = pyqtSignal(str)
     cancelled = pyqtSignal(str)
 
-    def __init__(self):
+    def __init__(self, extra_only=False):
         super().__init__()
+        self.extra_only = extra_only             # True: only side / gaming mouse buttons (8 and up)
         self.stop_ev = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
 
@@ -3652,7 +4267,9 @@ class ButtonRecorder(QObject):
                 kind, btn = r[0], r[1]
                 if kind != "down":
                     continue
-                if btn == 1:
+                if self.extra_only and btn < 8:
+                    self.note.emit("null")
+                elif btn == 1:
                     self.note.emit("Left cannot be used. Press another button.")
                 elif btn in (2, 3) or btn >= 8:
                     self.got.emit(btn)
@@ -3903,6 +4520,7 @@ class App(QObject):
         QApplication.clipboard().dataChanged.connect(refresh_clip)    # keeps the clipboard history
         self.server.newConnection.connect(self.on_other_instance)
         self.ctrl = Controller()
+        self.ctrl.pin_saver = self.save_pin
         self.toast = Toast()
         if wb.hub().error:
             self.toast.show_text(wb.hub().error, 6000)
@@ -3936,11 +4554,13 @@ class App(QObject):
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self.on_tray)
         self.tray.show()
+        # started with Windows / Restart (hidden): tray icon only
         self.start_watcher()
         if not hidden:
             self.show_settings()
         elif not QSystemTrayIcon.isSystemTrayAvailable():
-            # started with Windows before the taskbar is ready: stay hidden, never pop the window up
+            # started with Windows before the taskbar is ready: stay hidden, never pop the window up,
+            # just keep trying to put the icon in the tray for a while
             self._tray_tries = 0
             self._tray_timer = QTimer(self)
             self._tray_timer.timeout.connect(self._retry_tray)
@@ -3948,12 +4568,10 @@ class App(QObject):
 
     def _retry_tray(self):
         self._tray_tries += 1
-        if QSystemTrayIcon.isSystemTrayAvailable():
+        if QSystemTrayIcon.isSystemTrayAvailable() or self._tray_tries >= 120:
+            self._tray_timer.stop()
             self.tray.hide()
             self.tray.show()
-            self._tray_timer.stop()
-        elif self._tray_tries >= 120:
-            self._tray_timer.stop()
 
     def persist_recorded(self):
         self.cfg["recorded"] = [json.loads(json.dumps(a)) for a in self.win.recorded]
@@ -4021,21 +4639,34 @@ class App(QObject):
     def watcher_args(self):
         mid = self.cfg.get("middle_hold_ms", 1500) if (self.cfg.get("middle_hold", True)
               and self.cfg.get("activation_button", 3) != 2) else 0
-        return (self.cfg.get("toggle_key", "F9"), mid, bool(self.cfg.get("chord_toggle", True)))
+        chord = bool(self.cfg.get("chord_toggle", True)) and self.cfg.get("activation_button", 3) != 2
+        return (self.cfg.get("toggle_key", "F9"), mid, chord, self.cfg.get("toggle_button", 0))
 
     def start_watcher(self):
         if self.watcher is not None:
             return
         w = Watcher(*self.watcher_args())
         w.toggle.connect(self.toggle)
+        w.chord_hit.connect(self.on_chord)
         w.problem.connect(self.on_problem)
         w.start()
         self.watcher = w
 
     def stop_watcher(self):
         if self.watcher is not None:
-            self.watcher.stop()
-            self.watcher = None
+            w, self.watcher = self.watcher, None
+            for sig in (w.toggle, w.chord_hit, w.problem):
+                try:
+                    sig.disconnect()               # an old watcher can never toggle again
+                except TypeError:
+                    pass
+            w.stop()
+
+    @pyqtSlot()
+    def on_chord(self):
+        # the saved setting decides, every single time
+        if self.cfg.get("chord_toggle", True) and self.cfg.get("activation_button", 3) != 2:
+            self.toggle()
 
     @pyqtSlot(bool)
     def pause_hotkey(self, paused):
@@ -4048,14 +4679,24 @@ class App(QObject):
     def on_problem(self, text):
         self.toast.show_text(text, 3500)
 
+    def save_pin(self, x, y):
+        self.cfg["stay_x"], self.cfg["stay_y"] = x, y
+        save_config(self.cfg)
+
     def save_cfg(self, cfg):
         changed = (cfg.get("toggle_key"), cfg.get("middle_hold"), cfg.get("middle_hold_ms"),
-                   cfg.get("activation_button"), cfg.get("chord_toggle")) != \
+                   cfg.get("activation_button"), cfg.get("toggle_button")) != \
                   (self.cfg.get("toggle_key"), self.cfg.get("middle_hold"), self.cfg.get("middle_hold_ms"),
-                   self.cfg.get("activation_button"), self.cfg.get("chord_toggle"))
+                   self.cfg.get("activation_button"), self.cfg.get("toggle_button"))
+        cfg["stay_x"] = self.cfg.get("stay_x", -1)       # the globe's place is kept
+        cfg["stay_y"] = self.cfg.get("stay_y", -1)
         self.cfg = cfg
         save_config(cfg)
         apply_config(cfg)
+        self.ctrl.refresh_pin()
+        if self.watcher is not None:
+            self.watcher.chord = (bool(cfg.get("chord_toggle", True))
+                                  and cfg.get("activation_button", 3) != 2)   # takes effect at once
         if changed:
             self.stop_watcher()
             self.start_watcher()
@@ -4122,6 +4763,9 @@ def main():
     app.setApplicationName("ClickersKey")
     if "--make-ico" in sys.argv:
         make_ico_file(sys.argv[sys.argv.index("--make-ico") + 1])
+        return 0
+    if "--make-icons" in sys.argv:
+        make_icon_files(sys.argv[sys.argv.index("--make-icons") + 1])
         return 0
     app.setDesktopFileName("clickerskey")
     app.setWindowIcon(make_icon(True))
