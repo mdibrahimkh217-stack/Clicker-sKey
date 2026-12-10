@@ -8,7 +8,7 @@ Hold right-click ~250 ms -> globe appears around the cursor.
 Move toward an action -> its banana comes to the front.
 Release over it -> it fires. Release over a blank / the centre -> nothing.
 A quick right-click passes through as a normal click.
-Mouse wheel while holding: turns the labels one action slot per notch
+Mouse wheel after the hold time: turns the labels one action slot per notch
 (wheel down = clockwise). Rotation and page reset on every press.
 More than 6 actions: stairs switches. Rest the cursor on one briefly to change page.
 
@@ -96,7 +96,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.40.3"
+APP_VERSION = "0.40.4"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -891,9 +891,12 @@ class Grabber(QObject):
                         wheeled = False
                         self.pressed.emit(e.root_x, e.root_y)
                     elif e.type == X.ButtonPress and e.detail in (4, 5):
-                        # wheel notch while the button is held (down = clockwise)
-                        wheeled = True
-                        self.wheel.emit(-1 if e.detail == 4 else 1)
+                        # wheel notch while the button is held (down = clockwise).
+                        # Before the hold time is over it is an accidental scroll:
+                        # swallow it, so the globe waits and a quick release stays a tap.
+                        if time.monotonic() - t0 >= HOLD_MS / 1000.0:
+                            wheeled = True
+                            self.wheel.emit(-1 if e.detail == 4 else 1)
                     elif e.type == X.ButtonRelease and e.detail == self.button:
                         if not wheeled and time.monotonic() - t0 < HOLD_MS / 1000.0:
                             # quick tap: give the normal click back to the system
@@ -1914,7 +1917,7 @@ class Controller(QObject):
     @pyqtSlot(int)
     def on_wheel(self, d):
         self.model.rot += d              # hops the actions; the stairs slot stays put
-        if not self.active:              # scrolling right away: show the globe now
+        if not self.active:              # the hold time is already over: show the globe now
             self.hold.stop()
             self.show_globe()
         self.overlay.set_rot(self.model.rot)
