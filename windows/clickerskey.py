@@ -92,7 +92,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.40.5"
+APP_VERSION = "0.40.7"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop

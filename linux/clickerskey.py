@@ -96,7 +96,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.40.5"
+APP_VERSION = "0.40.7"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -583,9 +583,13 @@ def atspi_find(ctl, budget=1.5):
 
 
 # ------------------------------------------------------------- key sending
+KEY_HOLD_SECONDS = 0.09          # how long a fired key combination stays pressed
+
+
 class Sender:
     def __init__(self):
         self.d = xdisplay.Display()
+        self.keylock = threading.Lock()
 
     def find_window(self, cls, title):
         d = self.d
@@ -687,13 +691,28 @@ class Sender:
             return
         codes = []
         for name in action:
-            ks = XK.string_to_keysym(name)
-            codes.append(self.d.keysym_to_keycode(ks))
-        for c in codes:
-            xtest.fake_input(self.d, X.KeyPress, c)
-        for c in reversed(codes):
-            xtest.fake_input(self.d, X.KeyRelease, c)
-        self.d.sync()
+            ks = XK.string_to_keysym(name) or XK.string_to_keysym(_SHIFTED.get(name, ""))
+            c = self.d.keysym_to_keycode(ks) if ks else 0
+            if c:                                   # never send keycode 0 (an unknown key name)
+                codes.append(c)
+        if not codes:
+            return
+        # Press everything, HOLD it for a moment, then release. A real finger holds a key for
+        # ~80 ms; apps that track modifiers on their own thread (AutoKey, for one) see the
+        # modifiers as already released if press and release arrive in the same instant.
+        with self.keylock:
+            for c in codes:
+                xtest.fake_input(self.d, X.KeyPress, c)
+            self.d.sync()
+
+        def release():
+            with self.keylock:
+                for c in reversed(codes):
+                    xtest.fake_input(self.d, X.KeyRelease, c)
+                self.d.sync()
+        t = threading.Timer(KEY_HOLD_SECONDS, release)
+        t.daemon = True
+        t.start()
 
 
 # --------------------------------------------- which device pressed the button
@@ -2710,6 +2729,12 @@ _SPECIAL = {
 _PUNCT = {"-": "minus", "=": "equal", "[": "bracketleft", "]": "bracketright",
           ";": "semicolon", "'": "apostrophe", ",": "comma", ".": "period",
           "/": "slash", "\\": "backslash", "`": "grave"}
+# With Shift held Qt reports the shifted character ("+" for Shift+=), but X knows it as "plus".
+_SHIFTED = {"+": "plus", "!": "exclam", "@": "at", "#": "numbersign", "$": "dollar",
+            "%": "percent", "^": "asciicircum", "&": "ampersand", "*": "asterisk",
+            "(": "parenleft", ")": "parenright", "_": "underscore", "{": "braceleft",
+            "}": "braceright", ":": "colon", "\"": "quotedbl", "<": "less", ">": "greater",
+            "?": "question", "~": "asciitilde", "|": "bar"}
 _MODS_ONLY = (Qt.Key_Control, Qt.Key_Alt, Qt.Key_Shift, Qt.Key_Meta,
               Qt.Key_AltGr, Qt.Key_Super_L, Qt.Key_Super_R)
 
@@ -2725,7 +2750,7 @@ def keysyms_from_event(ev):
         base = "F%d" % (k - Qt.Key_F1 + 1)
     elif 32 < k < 127:
         ch = chr(k).lower()
-        base = _PUNCT.get(ch, ch)
+        base = _PUNCT.get(ch, _SHIFTED.get(ch, ch))
     else:
         return None
     mods = []

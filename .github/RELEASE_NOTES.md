@@ -1,15 +1,22 @@
-## Clicker's Key 0.40.5 (Linux and Windows)
+## Clicker's Key 0.40.7 (Linux and Windows)
 
 **Hold right-click, flick, release.** Your few most-used keys, one flick away from the mouse.
 Download the `.deb` for **Linux (X11, e.g. Linux Mint Cinnamon)** or `ClickersKey-Setup.exe` for **Windows**.
-On Linux, double-click the `.deb` or run `sudo apt install ./clickerskey_0.40.5_all.deb`.
+On Linux, double-click the `.deb` or run `sudo apt install ./clickerskey_0.40.7_all.deb`.
 
 ### What's new
 
-- **No more flash with "Stays on screen":** the globe sometimes flashed a faint shape for a
-  moment when the pointer came back, especially after a long idle. The window now stays fully
-  painted and only the area that reacts to the mouse changes (the X input shape on Linux, the
-  hit-test on Windows), so nothing stale or empty can show up when the spheres appear.
+- **Shortcuts now reach other apps reliably (e.g. AutoKey hotkeys):** a fired shortcut used to be
+  pressed and released in the same instant. Apps that follow Ctrl/Alt/Shift on their own thread
+  saw the modifiers as already released and ignored the shortcut, although the same shortcut
+  worked from the real keyboard. The combination is now held for about 90 ms, like a finger
+  would, on Linux and on Windows.
+- **Linux: shortcuts with Shift + a symbol key work:** a combination such as Alt+Shift+= was
+  recorded under a name the system does not know, so the symbol key was never sent. All
+  shifted symbols (`+ ! @ # $ % ^ & * ( ) _ { } : " < > ? ~ |`) are now recorded and sent
+  correctly, and old saved shortcuts of this kind work again without re-recording.
+- **No more flash with "Stays on screen" (0.40.5):** the globe's window now stays fully painted
+  and only the area that reacts to the mouse changes, so the occasional 1 ms ghost shape is gone.
 
 ### Highlights of Clicker's Key
 

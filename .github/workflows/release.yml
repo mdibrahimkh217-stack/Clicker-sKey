@@ -1,0 +1,61 @@
+name: Build and release
+# One workflow, started only when a version tag (v0.40.7 ...) is pushed, or by hand.
+# Plain pushes to main build nothing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linux
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pyqt5 python3-xlib dpkg-dev
+      - run: bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClickersKey-deb
+          path: linux/*.deb
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: choco install innosetup -y --no-progress
+        shell: cmd
+      - run: .\build.bat
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClickersKey-Setup-Windows
+          path: windows/Output/ClickersKey-Setup.exe
+  release:
+    # Runs only when both builds succeeded, so a release never ships with a missing file.
+    needs: [linux, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          body_path: .github/RELEASE_NOTES.md
+          name: "Clicker's Key ${{ github.ref_name }}"
+          files: |
+            dist/*.deb
+            dist/ClickersKey-Setup.exe

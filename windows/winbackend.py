@@ -534,6 +534,9 @@ def _key_input(vk, up):
     return i
 
 
+KEY_HOLD_SECONDS = 0.09          # how long a fired key combination stays pressed
+
+
 def send_keys(names):
     """Presses the keys in order, releases them in reverse order (a shortcut)."""
     vks = [v for v in (vk_for(n) for n in names) if v]
@@ -542,6 +545,9 @@ def send_keys(names):
     for v in vks:
         _send([_key_input(v, False)])
         time.sleep(0.006)
+    # Hold the combination for a moment, like a finger would: apps that follow modifiers on
+    # their own thread otherwise see them as already released.
+    time.sleep(KEY_HOLD_SECONDS)
     for v in reversed(vks):
         _send([_key_input(v, True)])
         time.sleep(0.006)
