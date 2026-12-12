@@ -96,7 +96,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.40.4"
+APP_VERSION = "0.40.5"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -1657,6 +1657,8 @@ class PinnedOverlay(Overlay):
         self.press_pos = QPoint(0, 0)
         self.drag_off = QPointF(0, 0)
         self.target = False
+        self.shape_ok = True
+        self.xdisp = None
         self.sw = QTimer(self)
         self.sw.setSingleShot(True)
         self.sw.timeout.connect(self.switch)
@@ -1680,10 +1682,32 @@ class PinnedOverlay(Overlay):
         self.apply_mask()
 
     def apply_mask(self):
+        """Only the area that reacts to the mouse changes (the X 'input shape'). The window itself
+        stays fully painted (transparent outside the globe), so nothing stale or empty can ever
+        be uncovered when the spheres appear: that was the occasional flash."""
         side = self.full_px()
         d = side if self.expanded else min(side, self.idle_px())
         o = (side - d) // 2
-        self.setMask(QRegion(o, o, d, d, QRegion.Ellipse))
+        reg = QRegion(o, o, d, d, QRegion.Ellipse)
+        if self.shape_ok and self.set_input_shape(reg):
+            return
+        self.shape_ok = False
+        self.setMask(reg)                           # fallback: the old way
+
+    def set_input_shape(self, reg):
+        try:
+            if self.xdisp is None:
+                from Xlib import display as xdisplay
+                self.xdisp = xdisplay.Display()
+            from Xlib import X
+            from Xlib.ext import shape
+            win = self.xdisp.create_resource_object("window", int(self.winId()))
+            rects = [(r.x(), r.y(), r.width(), r.height()) for r in reg.rects()]
+            win.shape_rectangles(shape.SO.Set, shape.SK.Input, X.Unsorted, 0, 0, rects)
+            self.xdisp.sync()
+            return True
+        except Exception:
+            return False
 
     def default_pos(self):
         g = QApplication.primaryScreen().availableGeometry()

@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")"
 
 NAME=clickerskey
-VER=0.40.4
+VER=0.40.5
 PKG=${NAME}_${VER}_all
 rm -rf "$PKG" "$PKG.deb"
 

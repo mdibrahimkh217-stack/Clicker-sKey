@@ -92,7 +92,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.40.4"
+APP_VERSION = "0.40.5"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -1159,6 +1159,7 @@ class PinnedOverlay(Overlay):
         self.press_pos = QPoint(0, 0)
         self.drag_off = QPointF(0, 0)
         self.target = False
+        self._hit_d = 0
         self.sw = QTimer(self)
         self.sw.setSingleShot(True)
         self.sw.timeout.connect(self.switch)
@@ -1182,10 +1183,29 @@ class PinnedOverlay(Overlay):
         self.apply_mask()
 
     def apply_mask(self):
+        """Only the area that reacts to the mouse changes (hit-test shape, see nativeEvent).
+        No setMask here: on Windows that is SetWindowRgn, which makes the window re-composite
+        and shows up as a 1 ms flash when the spheres appear. The window itself stays fully
+        painted (transparent outside the globe), so nothing stale or empty is ever uncovered."""
         side = self.full_px()
-        d = side if self.expanded else min(side, self.idle_px())
-        o = (side - d) // 2
-        self.setMask(QRegion(o, o, d, d, QRegion.Ellipse))
+        self._hit_d = side if self.expanded else min(side, self.idle_px())
+
+    def nativeEvent(self, event_type, message):
+        """The Windows counterpart of the X11 'input shape': outside the globe circle the window
+        answers WM_NCHITTEST with HTTRANSPARENT, so the mouse goes to the window underneath."""
+        try:
+            if event_type == b"windows_generic_MSG" and self._hit_d:
+                import ctypes
+                from ctypes import wintypes
+                msg = wintypes.MSG.from_address(int(message))
+                if msg.message == 0x0084:                       # WM_NCHITTEST
+                    p = QCursor.pos()
+                    c = self.geometry().center()
+                    if math.hypot(p.x() - c.x(), p.y() - c.y()) > self._hit_d / 2.0:
+                        return True, -1                         # HTTRANSPARENT
+        except Exception:
+            pass
+        return super().nativeEvent(event_type, message)
 
     def default_pos(self):
         g = QApplication.primaryScreen().availableGeometry()
