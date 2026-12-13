@@ -96,7 +96,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.41.1"
+APP_VERSION = "0.41.3"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -361,8 +361,18 @@ def cmdline_of(pid):
         return ""
 
 
+PIN_CLICK_DELAY_MS = 1200     # "AutoScroll Middle" fired from the on-screen globe waits this long
+
+
+def is_here_click(action):
+    """True for a click that goes right where the pointer is (the built-in AutoScroll Middle)."""
+    return isinstance(action, str) and action.startswith("click:") and '"here": true' in action
+
+
 def describe_click(spec):
     btn = {1: "Left", 2: "Middle"}.get(spec.get("button"), "Left")
+    if spec.get("here"):
+        return "%s-click where the pointer is" % btn.lower()
     ctl = spec.get("ctl")
     if ctl:
         return "press the %s \"%s\" in %s" % (ctl.get("role") or "control",
@@ -643,6 +653,10 @@ class Sender:
         d = self.d
         root = d.screen().root
         btn = 2 if spec.get("button") == 2 else 1
+        if spec.get("here"):                    # right where the pointer is now
+            q = root.query_pointer()
+            self.pointer_click(q.root_x, q.root_y, btn, False)
+            return
         ctl = spec.get("ctl")
         if ctl:
             atspi_enable()
@@ -821,11 +835,15 @@ class Grabber(QObject):
         mask = X.ButtonPressMask | X.ButtonReleaseMask
 
         def grab():
+            if not self.button:                      # null: no mouse key, nothing to grab
+                return
             root.grab_button(self.button, X.AnyModifier, True, mask,
                              X.GrabModeAsync, X.GrabModeAsync, X.NONE, X.NONE)
             d.sync()
 
         def ungrab():
+            if not self.button:
+                return
             root.ungrab_button(self.button, X.AnyModifier)
             d.sync()
 
@@ -1342,7 +1360,7 @@ def label_angle(p, ranks=None):
 
 
 def btn_name(n):
-    return {2: "Middle wheel button", 3: "Click & hold",
+    return {0: "null", 2: "Middle wheel button", 3: "Click & hold",
             8: "Side button 1 (back)", 9: "Side button 2 (forward)"}.get(
         n, "Button %d" % n)
 
@@ -1731,6 +1749,11 @@ class PinnedOverlay(Overlay):
         self.shape_ok = False
         self.setMask(reg)                           # fallback: the old way
 
+    def let_click_through(self):
+        """For a moment the whole globe lets the mouse through to the program below."""
+        if self.shape_ok and self.set_input_shape(QRegion()):
+            QTimer.singleShot(500, self.apply_mask)
+
     def set_input_shape(self, reg):
         try:
             if self.xdisp is None:
@@ -1956,6 +1979,15 @@ class Controller(QObject):
 
     @pyqtSlot(object)
     def on_pin_fire(self, item):
+        if is_here_click(item[1]):
+            # A scroll circle started on top of the globe only works once the pointer has left
+            # it, so this one click waits: move the pointer onto the page, the click follows.
+            QTimer.singleShot(PIN_CLICK_DELAY_MS, lambda: self.pin_click_now(item))
+        else:
+            QTimer.singleShot(30, lambda: self.sender.fire(item[1]))
+
+    def pin_click_now(self, item):
+        self.pin.let_click_through()
         QTimer.singleShot(30, lambda: self.sender.fire(item[1]))
 
     @pyqtSlot(int, int)
@@ -2108,7 +2140,12 @@ def _c(label, cmd):
     return {"label": label, "type": "cmd", "keys": "", "cmd": cmd}
 
 
+AUTOSCROLL_ACTION = {"label": "AutoScroll Middle", "type": "click", "keys": "", "cmd": "",
+                     "click": {"button": 2, "double": False, "here": True, "cls": "", "title": "",
+                               "ax": "L", "ay": "T", "dx": 0, "dy": 0, "abs": [0, 0]}}
+
 DEFAULT_PROFILE_ACTIONS = [
+    AUTOSCROLL_ACTION,
     _k("F11", "F11"), _k("Esc", "Escape"), _k("Enter", "Return"), _k("Alt+Tab", "Alt_L+Tab"),
     _c("Lock", "cinnamon-screensaver-command --lock"), _c("Tasks", "gnome-system-monitor"),
     _k("Copy", "Control_L+c"), _k("Paste", "Control_L+v"), _k("Cut", "Control_L+x"),
@@ -2134,6 +2171,8 @@ def clean_action(a):
                         "ay": "B" if c.get("ay") == "B" else "T",
                         "dx": int(c.get("dx", 0)), "dy": int(c.get("dy", 0)),
                         "abs": [int(v) for v in (c.get("abs") or [0, 0])[:2]]}
+        if c.get("here"):
+            out["click"]["here"] = True               # "where the pointer is now"
         ctl = c.get("ctl")
         if isinstance(ctl, dict) and ctl.get("role") is not None:
             out["click"]["ctl"] = {
@@ -2524,7 +2563,8 @@ def clean_config(data):
         if isinstance(data.get("middle_hold"), bool):
             cfg["middle_hold"] = data["middle_hold"]
         if isinstance(data.get("activation_button"), int) and \
-                (data["activation_button"] in (2, 3) or data["activation_button"] >= 8):
+                (data["activation_button"] in (2, 3) or data["activation_button"] >= 8
+                 or (data["activation_button"] == 0 and cfg["stay_on_screen"])):
             cfg["activation_button"] = data["activation_button"]
         if cfg["activation_button"] == 2:
             cfg["middle_hold"] = False      # the middle button cannot do both jobs
@@ -2733,7 +2773,7 @@ def apply_config(cfg):
     INNER_MOUSE = max(0, min(INNER_MAX, int(cfg.get("inner_mouse", 0))))
     INNER_TOUCH = max(0, min(INNER_MAX, int(cfg.get("inner_touchpad", 0))))
     POINTER_MODE = cfg.get("pointer_mode", "auto")
-    ACT_BUTTON = cfg.get("activation_button", 3)
+    ACT_BUTTON = cfg.get("activation_button", 3) or (0 if STAY_ON else 3)   # 0 = null
     STAIRS_RANK = max(1, min(RING, int(cfg.get("stairs_slot", 1)))) - 1
     ACTIONS = build_tuples(cfg["actions"])
     PAGES = build_pages(ACTIONS)
@@ -3573,7 +3613,9 @@ class SettingsWindow(QWidget):
         self.btn_btn_rec = QPushButton("Record")
         self.btn_btn_rec.clicked.connect(self.toggle_btn_record)
         self.btn_btn_reset = QPushButton("Reset")
-        self.btn_btn_reset.setToolTip("Back to the default: Click & hold")
+        self.btn_btn_reset.setToolTip("Back to the default: Click & hold.\n"
+                                      "With 'Stays on screen' ticked it clears the mouse key instead "
+                                      "(null): then only the on-screen globe is used.")
         self.ed_btn.setToolTip("Click & hold = press and hold the right button.\n"
                                "Record to use another mouse button instead: the middle wheel "
                                "button or a side button.\n"
@@ -3595,6 +3637,7 @@ class SettingsWindow(QWidget):
         act_row.setSpacing(0)
         act_row.addLayout(btn_row)
         act_row.addWidget(self.ck_stay)
+        self.ck_stay.toggled.connect(self.stay_toggled)
         act_box = QGroupBox("Activation")
         act_box.setLayout(act_row)
 
@@ -4207,7 +4250,12 @@ class SettingsWindow(QWidget):
         self._loading = False
 
     def show_click_info(self, a):
-        if a.get("click"):
+        if a.get("click") and a["click"].get("here"):
+            self.lb_click.setText("Built in: a middle-click right where the pointer is. In programs that "
+                                  "have AutoScroll (Firefox: turn on general.autoScroll in about:config) "
+                                  "it starts it, click again to stop. Typing a key stroke or command "
+                                  "here replaces it.")
+        elif a.get("click"):
             how = "found again by its name (accessibility)" if a["click"].get("ctl") \
                 else "found again by its position in the window"
             self.lb_click.setText("Recorded: %s, %s. Typing a key stroke or command here "
@@ -4286,10 +4334,18 @@ class SettingsWindow(QWidget):
             self.ed_btn.setText(btn_name(3))
             self.apply_act_rules()
 
+    def stay_toggled(self, on):
+        """Without "Stays on screen" the globe needs a mouse key, so "null" only exists with it."""
+        if not on and self.act_button == 0:
+            self.stop_btn_record()
+            self.act_button = 3
+            self.ed_btn.setText(btn_name(3))
+            self.apply_act_rules()
+
     def reset_btn(self):
         self.stop_btn_record()
-        self.act_button = 3
-        self.ed_btn.setText(btn_name(3))
+        self.act_button = 0 if self.ck_stay.isChecked() else 3   # null: only the on-screen globe
+        self.ed_btn.setText(btn_name(self.act_button))
         self.apply_act_rules()
 
     def toggle_btn_record(self):
@@ -4642,7 +4698,7 @@ class SettingsWindow(QWidget):
                "inner_mouse": self.sl_in_mouse.value(), "inner_touchpad": self.sl_in_touch.value(),
                "pointer_mode": self.cb_mode.currentData(),
                "profile": self.profile_name,
-               "activation_button": self.act_button,
+               "activation_button": self.act_button if (self.act_button or self.ck_stay.isChecked()) else 3,
                "toggle_button": self.toggle_button,
                "recorded": [json.loads(json.dumps(a)) for a in self.recorded],
                "actions": [dict(a) for a in self.items]}
