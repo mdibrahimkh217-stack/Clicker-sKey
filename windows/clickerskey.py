@@ -39,7 +39,7 @@ from PyQt5.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QAct
                              QSpinBox, QHBoxLayout, QVBoxLayout, QFormLayout, QGridLayout,
                              QMessageBox, QGroupBox, QTabWidget, QColorDialog, QSlider, QCheckBox,
                              QDialog, QRadioButton, QButtonGroup, QFileDialog, QInputDialog,
-                             QScrollArea)
+                             QScrollArea, QToolButton)
 import winbackend as wb
 
 # ---------------------------------------------------------------- settings
@@ -92,7 +92,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.40.7"
+APP_VERSION = "0.41.1"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -433,10 +433,12 @@ class Grabber(QObject):
     tap = pyqtSignal()
     released = pyqtSignal(int, int)
     wheel = pyqtSignal(int)
+    left = pyqtSignal()            # left click while the globe is held (stairs: next page)
     device = pyqtSignal(str)
 
     def __init__(self):
         super().__init__()
+        self.left_swallowed = False
         self.button = ACT_BUTTON
         self.t0 = 0.0
         self.held = False
@@ -480,6 +482,20 @@ class Grabber(QObject):
             else:
                 self.released.emit(x, y)
             return True
+        if btn == 1 and kind in ("down", "up") and (self.held or self.left_swallowed):
+            # left click while the globe is held: after the hold time it means "stairs: next
+            # page" and never reaches the program below; a click that started earlier is let
+            # through whole (its release too), so no press is ever left hanging
+            if kind == "down":
+                if time.monotonic() - self.t0 >= HOLD_MS / 1000.0:
+                    self.left_swallowed = True
+                    self.left.emit()
+                    return True
+                return False
+            if self.left_swallowed:
+                self.left_swallowed = False
+                return True
+            return False
         if kind == "wheel" and self.held:
             # Before the hold time is over it is an accidental scroll: swallow it, so the
             # globe waits and a quick release stays a tap.
@@ -1086,6 +1102,18 @@ class Overlay(QWidget):
         self.dwell_key = None
         self.block_slot = self.last_slot      # no ping-pong while resting on the same slot
 
+    def click_stairs(self):
+        """Left click while the pointer rests on the stairs slot: straight to the next page,
+        no resting time and no moving off and back on (the usual flick still works as before)."""
+        p = QCursor.pos()
+        st = Selector.pick((p.x() - self.origin.x()) / self.scale,
+                           (p.y() - self.origin.y()) / self.scale)
+        item = None
+        if st.selected is not None:
+            item = item_at(self.model.page, st.selected, self.model.rot)
+        if is_stairs(item):
+            self.step_page(1)
+
     def tick(self):
         # visuals + page dwell only: nothing here ever fires an action
         p = QCursor.pos()
@@ -1334,7 +1362,9 @@ class PinnedOverlay(Overlay):
         item = None
         if st.selected is not None:
             item = item_at(self.model.page, st.selected, self.model.rot)
-        if item is not None and not is_stairs(item):
+        if is_stairs(item):
+            self.step_page(1)                       # a click on the stairs: next page at once
+        elif item is not None:
             self.model.page = 0
             self.model.rot = 0
             self.rot_target = 0
@@ -1380,6 +1410,7 @@ class Controller(QObject):
         g.tap.connect(self.on_tap)
         g.released.connect(self.on_released)
         g.wheel.connect(self.on_wheel)
+        g.left.connect(self.on_left_click)
         g.device.connect(self.on_device)
         g.start()
         self.grabber = g
@@ -1435,6 +1466,11 @@ class Controller(QObject):
     @pyqtSlot()
     def on_tap(self):
         self.hold.stop()
+
+    @pyqtSlot()
+    def on_left_click(self):
+        if self.active:
+            self.overlay.click_stairs()
 
     @pyqtSlot(int)
     def on_wheel(self, d):
@@ -2281,6 +2317,100 @@ class ColorCircle(QPushButton):
             self.changed.emit()
 
 
+class _Swatch:
+    """Holds one stairs colour; the visible StairsPicker edits whichever stairs it shows."""
+    def __init__(self, color):
+        self.color = QColor(color)
+
+
+class StairsPicker(QWidget):
+    """The whole Stairs-colour control as one small block of fixed size:
+
+            \u25b2
+            \u25cf 4          colour circle + the number of the stairs shown
+            \u25bc
+
+    The arrows, or the mouse wheel over the block, step through the stairs one by one, so
+    the settings window never gets bigger however many stairs there are."""
+    changed = pyqtSignal()
+
+    def __init__(self):
+        super().__init__()
+        self.items = []                   # [(label, _Swatch)]
+        self.idx = 0
+        self.up, self.down = QToolButton(), QToolButton()
+        for b, arrow, tip in ((self.up, Qt.UpArrow, "Previous stairs"),
+                              (self.down, Qt.DownArrow, "Next stairs")):
+            b.setArrowType(arrow)
+            b.setAutoRaise(True)
+            b.setFixedSize(34, 18)
+            b.setToolTip(tip)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setAutoRepeat(True)
+            b.setAutoRepeatDelay(350)
+            b.setAutoRepeatInterval(120)
+        self.up.clicked.connect(lambda: self.step(-1))
+        self.down.clicked.connect(lambda: self.step(1))
+        self.cc = ColorCircle("#808080", "Stairs colour")
+        self.cc.changed.connect(self.circle_changed)
+        self.num = QLabel("-")
+        self.num.setMinimumWidth(28)
+        f = self.num.font()
+        f.setBold(True)
+        self.num.setFont(f)
+        g = QGridLayout(self)
+        g.setContentsMargins(0, 0, 0, 0)
+        g.setHorizontalSpacing(6)
+        g.setVerticalSpacing(1)
+        g.addWidget(self.up, 0, 0)
+        g.addWidget(self.cc, 1, 0)
+        g.addWidget(self.num, 1, 1)
+        g.addWidget(self.down, 2, 0)
+        self.setFixedSize(34 + 6 + 30, 18 + 34 + 18 + 2)
+        self.show_current()
+
+    def set_items(self, items):
+        self.items = list(items)
+        self.idx = max(0, min(self.idx, len(self.items) - 1))
+        self.show_current()
+
+    def show_current(self):
+        n = len(self.items)
+        self.cc.setEnabled(n > 0)
+        self.up.setEnabled(n > 0 and self.idx > 0)
+        self.down.setEnabled(n > 0 and self.idx < n - 1)
+        if n:
+            lb, sw = self.items[self.idx]
+            self.cc.set_color(sw.color)
+            self.cc.title = "Stairs colour " + lb
+            self.num.setText("".join(ch for ch in lb if ch.isdigit()) or lb)
+            self.setToolTip("%s  (%d of %d). The arrows or the mouse wheel switch stairs."
+                            % (lb, self.idx + 1, n))
+        else:
+            self.cc.set_color("#808080")
+            self.num.setText("-")
+            self.setToolTip("Stairs appear when you have more than 6 slots.")
+
+    def step(self, d):
+        if not self.items:
+            return
+        i = max(0, min(len(self.items) - 1, self.idx + d))
+        if i != self.idx:
+            self.idx = i
+            self.show_current()
+
+    def circle_changed(self):
+        if self.items:
+            self.items[self.idx][1].color = QColor(self.cc.color)
+        self.changed.emit()
+
+    def wheelEvent(self, ev):
+        dy = ev.angleDelta().y()
+        if dy:
+            self.step(-1 if dy > 0 else 1)        # wheel down = the next stairs
+        ev.accept()
+
+
 class TextureCircle(QPushButton):
     """Round button like the colour circles; shows the chosen globe texture (or a plain disc)."""
 
@@ -2813,19 +2943,9 @@ class SettingsWindow(QWidget):
 
         self.stairs_box = QGroupBox("Stairs color")
         sv = QVBoxLayout(self.stairs_box)
-        self.stairs_inner = QWidget()
-        self.stairs_row = QHBoxLayout(self.stairs_inner)
-        self.stairs_row.setContentsMargins(0, 0, 0, 0)
-        self.stairs_row.setSpacing(4)
-        self.stairs_scroll = QScrollArea()
-        self.stairs_scroll.setWidget(self.stairs_inner)
-        self.stairs_scroll.setWidgetResizable(True)
-        self.stairs_scroll.setFrameShape(QScrollArea.NoFrame)
-        self.stairs_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.stairs_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.stairs_scroll.setMaximumWidth(STAIRS_VISIBLE * STAIRS_COL)   # 5 stairs, then it scrolls
-        self.stairs_inner.setStyleSheet("background: transparent;")
-        sv.addWidget(self.stairs_scroll)
+        self.stairs_picker = StairsPicker()          # one fixed-size block: arrows / wheel
+        self.stairs_picker.changed.connect(self.update_preview)
+        sv.addWidget(self.stairs_picker, 0, Qt.AlignHCenter)
         cap2 = QLabel("Stairs transparency")
         cap2.setStyleSheet("font-size:10px;")
         self.sl_stairs_t, row2 = self.make_transp(cfg.get("stairs_transparency", 0),
@@ -3495,36 +3615,9 @@ class SettingsWindow(QWidget):
             for lb0, cc0 in self.stairs_widgets:
                 self.stairs_cols[lb0] = cc0.color.name()
         self._stairs_built = True
-        while self.stairs_row.count():
-            it = self.stairs_row.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
-        self.stairs_widgets = []
-        if not labels:
-            no_st = QLabel("No stairs yet.")
-            no_st.setToolTip("Stairs appear when you have more than 6 slots.")
-            no_st.setWordWrap(True)
-            self.stairs_row.addWidget(no_st)
-        for lb in labels:
-            col = self.stairs_cols.get(lb, self.stairs_base)
-            cc = ColorCircle(col, "Stairs colour " + lb)
-            cc.changed.connect(self.update_preview)
-            box = QVBoxLayout()
-            box.addWidget(cc, 0, Qt.AlignHCenter)
-            box.addWidget(QLabel(lb), 0, Qt.AlignHCenter)
-            holder = QWidget()
-            holder.setFixedWidth(STAIRS_COL - 4)
-            holder.setLayout(box)
-            self.stairs_row.addWidget(holder)
-            self.stairs_widgets.append((lb, cc))
-        self.stairs_row.addStretch(1)
-        n = len(self.stairs_widgets)                 # up to 5 stairs fit; more scroll sideways
-        self.stairs_scroll.setFixedHeight(
-            STAIRS_H + self.stairs_scroll.horizontalScrollBar().sizeHint().height() + 2)
-        if n:
-            self.stairs_scroll.setFixedWidth(min(n, STAIRS_VISIBLE) * STAIRS_COL)
-        else:
-            self.stairs_scroll.setFixedWidth(2 * STAIRS_COL)      # just "No stairs yet."
+        self.stairs_widgets = [(lb, _Swatch(self.stairs_cols.get(lb, self.stairs_base)))
+                               for lb in labels]
+        self.stairs_picker.set_items(self.stairs_widgets)
 
     def current_style(self):
         cfg = {"slot_start": self.c_start.color.name(), "slot_end": self.c_end.color.name(),

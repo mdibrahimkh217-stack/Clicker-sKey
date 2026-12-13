@@ -1,22 +1,18 @@
-## Clicker's Key 0.40.7 (Linux and Windows)
+## Clicker's Key 0.41.1 (Linux and Windows)
 
 **Hold right-click, flick, release.** Your few most-used keys, one flick away from the mouse.
 Download the `.deb` for **Linux (X11, e.g. Linux Mint Cinnamon)** or `ClickersKey-Setup.exe` for **Windows**.
-On Linux, double-click the `.deb` or run `sudo apt install ./clickerskey_0.40.7_all.deb`.
+On Linux, double-click the `.deb` or run `sudo apt install ./clickerskey_0.41.1_all.deb`.
 
 ### What's new
 
-- **Shortcuts now reach other apps reliably (e.g. AutoKey hotkeys):** a fired shortcut used to be
-  pressed and released in the same instant. Apps that follow Ctrl/Alt/Shift on their own thread
-  saw the modifiers as already released and ignored the shortcut, although the same shortcut
-  worked from the real keyboard. The combination is now held for about 90 ms, like a finger
-  would, on Linux and on Windows.
-- **Linux: shortcuts with Shift + a symbol key work:** a combination such as Alt+Shift+= was
-  recorded under a name the system does not know, so the symbol key was never sent. All
-  shifted symbols (`+ ! @ # $ % ^ & * ( ) _ { } : " < > ? ~ |`) are now recorded and sent
-  correctly, and old saved shortcuts of this kind work again without re-recording.
-- **No more flash with "Stays on screen" (0.40.5):** the globe's window now stays fully painted
-  and only the area that reacts to the mouse changes, so the occasional 1 ms ghost shape is gone.
+- **Left click on the stairs = next page at once:** while the globe is open, rest the pointer on
+  the stairs slot and left-click to jump to the next page immediately, no waiting and no moving
+  off and back on. Click 6 or 7 times to go 6 or 7 pages deep. The usual flick onto the stairs
+  works exactly as before. With "Stays on screen", clicking the stairs sphere does the same.
+- **Stairs colour is now one small block:** an up arrow, a colour circle with the stairs number,
+  and a down arrow. The arrows or the mouse wheel over it switch between stairs, and the
+  Customization window no longer grows when you have many stairs.
 
 ### Highlights of Clicker's Key
 
