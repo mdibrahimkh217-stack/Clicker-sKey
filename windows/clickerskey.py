@@ -32,10 +32,10 @@ from PyQt5.QtCore import (Qt, QTimer, QObject, pyqtSignal, pyqtSlot, QPointF, QR
                           QBuffer, QIODevice, QPoint)
 from PyQt5.QtGui import (QPainter, QColor, QPen, QBrush, QFont, QCursor,
                          QPainterPath, QRadialGradient, QFontMetricsF,
-                         QLinearGradient, QIcon, QPixmap, QImage, QImageReader, QRegion)
+                         QLinearGradient, QIcon, QPixmap, QImage, QImageReader, QRegion, QKeySequence)
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QAction,
-                             QListWidget, QPushButton, QLabel, QLineEdit, QComboBox,
+                             QListWidget, QPushButton, QLabel, QLineEdit, QComboBox, QShortcut,
                              QSpinBox, QHBoxLayout, QVBoxLayout, QFormLayout, QGridLayout,
                              QMessageBox, QGroupBox, QTabWidget, QColorDialog, QSlider, QCheckBox,
                              QDialog, QRadioButton, QButtonGroup, QFileDialog, QInputDialog,
@@ -92,7 +92,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.41.3"
+APP_VERSION = "0.42.2"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -2754,6 +2754,8 @@ class SettingsWindow(QWidget):
         self.rec_target = None
         self._cfg_stairs = cfg.get("stairs_slot", 1)
         self.items = [dict(a) for a in cfg["actions"]]
+        self.undo_stack, self.redo_stack = [], []
+        self._undo_kind, self._undo_t = None, 0.0
         self.recorded = [clean_action(a) for a in cfg.get("recorded", [])]
         self.persist = lambda: None
         self.profile_name = cfg.get("profile", DEFAULT_PROFILE)
@@ -2786,6 +2788,11 @@ class SettingsWindow(QWidget):
         main.addLayout(brow)
 
         self.refresh_list(select=0)
+        self.undo_shortcuts = []
+        for seq, fn in (("Ctrl+Z", self.undo), ("Ctrl+Y", self.redo), ("Ctrl+Shift+Z", self.redo)):
+            sc = QShortcut(QKeySequence(seq), self)      # a text box keeps its own Ctrl+Z
+            sc.activated.connect(fn)
+            self.undo_shortcuts.append(sc)
 
     # ================= tab 1: slots
     def stairs_rank(self):
@@ -2794,12 +2801,17 @@ class SettingsWindow(QWidget):
     def build_slots_tab(self):
         w = QWidget()
         self.list = QListWidget()
+        self.list.setSelectionMode(QListWidget.ExtendedSelection)   # Shift / Ctrl + click, Ctrl+A
         self.list.currentRowChanged.connect(self.load_row)
         self.btn_assign = QPushButton("Assign")
-        self.btn_assign.setToolTip("Put the action selected in the Actions box into the selected slot")
+        self.btn_assign.setToolTip("Put the action selected in the Actions box into the selected slot.\n"
+                                   "Several actions selected (Ctrl+A, Shift or Ctrl + click): with 2 or more "
+                                   "slots selected they fill those slots in order, otherwise they are all "
+                                   "added as new slots at the end.")
         self.btn_assign.clicked.connect(self.assign_item)
         self.btn_add = QPushButton("Add")
         self.btn_del = QPushButton("Remove")
+        self.btn_del.setToolTip("Remove the selected slot (Shift / Ctrl + click or Ctrl+A to remove several)")
         self.btn_up = QPushButton("Up")
         self.btn_dn = QPushButton("Down")
         self.btn_add.clicked.connect(self.add_item)
@@ -2826,6 +2838,7 @@ class SettingsWindow(QWidget):
         shint.setWordWrap(True)
         # Actions box (top half): the loaded profile's actions, with the profile buttons on its right
         self.act_list = QListWidget()
+        self.act_list.setSelectionMode(QListWidget.ExtendedSelection)   # Shift / Ctrl + click, Ctrl+A
         self.lb_profile = QLabel()
         self.btn_psave = QPushButton("Save profile")
         self.btn_pload = QPushButton("Load profile")
@@ -3758,6 +3771,7 @@ class SettingsWindow(QWidget):
         row = self.list.currentRow()
         if self._loading or not (0 <= row < len(self.items)):
             return
+        self.push_undo(("edit", row))
         a = self.items[row]
         was_clip = bool(a.get("clip"))
         a["keys"] = self.ed_keys.text()
@@ -3991,9 +4005,91 @@ class SettingsWindow(QWidget):
                 return
         self.add_recorded(a)                          # appended, saved, and selected in the box
 
+    # ================= undo / redo of the slot list (Ctrl+Z, Ctrl+Y)
+    def snap(self):
+        return json.loads(json.dumps(self.items)), self.list.currentRow()
+
+    def push_undo(self, kind=None):
+        """Remember the slots as they are now, before a change. A burst of typing in one slot
+        (same kind, under 1.5 s apart) counts as a single step."""
+        now = time.monotonic()
+        if kind is not None and kind == self._undo_kind and now - self._undo_t < 1.5:
+            self._undo_t = now
+            return
+        self.undo_stack.append(self.snap())
+        del self.undo_stack[:-100]
+        self.redo_stack = []
+        self._undo_kind, self._undo_t = kind, now
+
+    def restore_slots(self, state):
+        items, row = state
+        self.items = items
+        self._undo_kind = None
+        self.refresh_list(select=row)
+        self.load_row(self.list.currentRow())
+
+    def undo(self):
+        if self.undo_stack and not self.recording:
+            self.redo_stack.append(self.snap())
+            self.restore_slots(self.undo_stack.pop())
+
+    def redo(self):
+        if self.redo_stack and not self.recording:
+            self.undo_stack.append(self.snap())
+            self.restore_slots(self.redo_stack.pop())
+
+    def selected_rows(self, lst):
+        return sorted({lst.row(i) for i in lst.selectedItems()})
+
+    def slot_is_typed(self, row, allacts):
+        """True if the slot holds something typed that is not saved as an action (it would be lost)."""
+        cur = clean_action(self.items[row])
+        known = any(clean_action(x) == cur for x in allacts)
+        empty = not (cur["keys"].strip() or cur["cmd"].strip() or cur["label"].strip()
+                     or cur.get("click") or cur.get("clip"))
+        return not known and not empty
+
+    def assign_many(self, new, allacts):
+        """Several actions selected in the Actions box. With 2 or more slots selected, they go
+        into those slots in order (leftover actions are added at the end). Otherwise they all
+        become new slots at the end."""
+        srows = [r for r in self.selected_rows(self.list) if 0 <= r < len(self.items)]
+        if len(srows) >= 2:
+            pairs = list(zip(srows, new))
+            lost = [row + 1 for row, _ in pairs if self.slot_is_typed(row, allacts)]
+            if lost:
+                ask = QMessageBox.question(
+                    self, "ClickersKey",
+                    "Replace %d slot%s (%s) that hold something you typed?\n\nTheir titles and "
+                    "commands will be lost. Use \"Add to Actions\" first to keep them." %
+                    (len(lost), "" if len(lost) == 1 else "s", ", ".join(str(n) for n in lost)))
+                if ask != QMessageBox.Yes:
+                    return
+            self.push_undo()
+            for row, a in pairs:
+                self.items[row] = a
+            self.items.extend(new[len(pairs):])
+            rows = [row for row, _ in pairs] + list(range(len(self.items) - (len(new) - len(pairs)),
+                                                           len(self.items)))
+            show = rows                          # the filled slots stay selected
+        else:
+            self.push_undo()
+            start = len(self.items)
+            self.items.extend(new)
+            rows = list(range(start, len(self.items)))
+            show = rows[:1]                      # only the first new slot: Assign again adds again
+        self.refresh_list(select=rows[0])
+        for r in show:
+            self.list.item(r).setSelected(True)
+        self.load_row(rows[0])
+
     def assign_item(self):
-        r = self.act_list.currentRow()
         allacts = self.all_actions()
+        arows = [r for r in self.selected_rows(self.act_list) if 0 <= r < len(allacts)]
+        if len(arows) > 1:
+            self.assign_many([json.loads(json.dumps(allacts[r])) for r in arows], allacts)
+            return
+        r = arows[0] if arows else self.act_list.currentRow()
         if not (0 <= r < len(allacts)):
             return
         new = json.loads(json.dumps(allacts[r]))
@@ -4012,8 +4108,10 @@ class SettingsWindow(QWidget):
                     (row + 1, name, allacts[r]["label"].strip() or auto_label(allacts[r])))
                 if ask != QMessageBox.Yes:
                     return
+            self.push_undo()
             self.items[row] = new                   # fills the selected slot
         else:
+            self.push_undo()
             self.items.append(new)                  # no slot selected: becomes a new slot
             row = len(self.items) - 1
         self.refresh_list(select=row)
@@ -4067,28 +4165,45 @@ class SettingsWindow(QWidget):
             self.refresh_pool()
 
     def add_item(self):
+        self.push_undo()
         self.items.append({"label": "", "type": "keys", "keys": "", "cmd": ""})
         self.refresh_list(select=len(self.items) - 1)
         self.ed_keys.setFocus()
 
     def del_item(self):
-        row = self.list.currentRow()
-        if 0 <= row < len(self.items):
-            del self.items[row]
-            self.refresh_list(select=row)
+        rows = [r for r in self.selected_rows(self.list) if 0 <= r < len(self.items)]
+        if not rows:
+            rows = [self.list.currentRow()]
+        rows = [r for r in rows if 0 <= r < len(self.items)]
+        if not rows:
+            return
+        self.push_undo()
+        for r in reversed(rows):                     # all the selected slots go at once
+            del self.items[r]
+        self.refresh_list(select=rows[0])
 
     def move_item(self, d):
-        row = self.list.currentRow()
-        new = row + d
-        if 0 <= row < len(self.items) and 0 <= new < len(self.items):
-            self.items[row], self.items[new] = self.items[new], self.items[row]
-            self.refresh_list(select=new)
+        rows = [r for r in self.selected_rows(self.list) if 0 <= r < len(self.items)]
+        if not rows:
+            rows = [r for r in (self.list.currentRow(),) if 0 <= r < len(self.items)]
+        if not rows:
+            return
+        if rows[0] + d < 0 or rows[-1] + d >= len(self.items):
+            return                                   # the group is at the end already: stays put
+        self.push_undo()
+        for r in (rows if d < 0 else reversed(rows)):    # every selected slot moves one step together
+            self.items[r], self.items[r + d] = self.items[r + d], self.items[r]
+        self.refresh_list(select=rows[0] + d)
+        for r in rows:
+            self.list.item(r + d).setSelected(True)
 
     # ================= key recording
     def toggle_record(self, target=None):
         if self.recording:                      # stop
             was = self.rec_target
             self.recording = False
+            for sc in self.undo_shortcuts:
+                sc.setEnabled(True)
             self.rec_target = None
             self.releaseKeyboard()
             self.btn_rec.setText("Record")
@@ -4097,6 +4212,8 @@ class SettingsWindow(QWidget):
                 self.hotkey_pause(False)
             return
         self.recording = True
+        for sc in self.undo_shortcuts:
+            sc.setEnabled(False)
         self.rec_target = target or self.ed_keys
         (self.btn_rec_hot if self.rec_target is self.ed_toggle else self.btn_rec).setText("Press keys...")
         if self.rec_target is self.ed_toggle:
