@@ -1,22 +1,19 @@
-## Clicker's Key 0.42.2 (Linux and Windows)
+## Clicker's Key 0.43.1 (Linux and Windows)
 
 **Hold right-click, flick, release.** Your few most-used keys, one flick away from the mouse.
 Download the `.deb` for **Linux (X11, e.g. Linux Mint Cinnamon)** or `ClickersKey-Setup.exe` for **Windows**.
-On Linux, double-click the `.deb` or run `sudo apt install ./clickerskey_0.42.2_all.deb`.
+On Linux, double-click the `.deb` or run `sudo apt install ./clickerskey_0.43.1_all.deb`.
 
 ### What's new
 
-- **Set up a whole profile at once:** the Actions box and the Slots list now take several
-  selections (Shift or Ctrl + click, or Ctrl+A).
-  - Select several actions and press **Assign**: with 2 or more slots selected they fill those
-    slots in order (extra actions are added at the end); otherwise they are all added as new
-    slots at the end.
-  - Select several slots and press **Remove** to delete them all, or **Up / Down** to move them
-    together, one step at a time.
-  - Wipe the slots with Ctrl+A + Remove, load another profile, Ctrl+A in Actions + Assign: a new
-    set-up in a few clicks. Saving and loading profiles works as before.
-- **Undo / redo in the slots:** Ctrl+Z undoes and Ctrl+Y (or Ctrl+Shift+Z) redoes assigning,
-  adding, removing, moving and editing slots. Text boxes keep their own Ctrl+Z.
+- **Light / dark mode:** a new ☀ / 🌙 button at the far right of the Slots / Customization tab row
+  (under the window's close button) switches the settings window between light and dark. Your
+  choice is remembered. Until you press it, the window keeps your system's look.
+- **Save to file:** the Save profile window now has a **Save to file** button, next to the
+  **Load from file** button of the Load profile window. It saves a copy of the profile as a
+  `.json` file anywhere you like.
+- **Green Ball** theme now uses a white label font (a Green Ball you have not changed follows).
+- Small captions such as *Slot transparency* now follow light / dark mode and stay readable.
 
 ### Highlights of Clicker's Key
 

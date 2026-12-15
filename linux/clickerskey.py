@@ -96,7 +96,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.42.2"
+APP_VERSION = "0.43.1"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -2073,6 +2073,7 @@ DEFAULT_CONFIG = {'hold_ms': 250,
  'sphere_texture': '',
  'sphere_spotlight': True,
  'stay_on_screen': False,
+ 'ui_dark': None,
  'stay_x': -1,
  'stay_y': -1,
  'theme': 'default',
@@ -2222,6 +2223,13 @@ def save_profile(name, actions):
                   indent=2, ensure_ascii=False)
 
 
+def write_profile_file(path, name, actions):
+    """A copy of a profile as a .json file anywhere (same format as the saved profiles)."""
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"name": name, "actions": [clean_action(a) for a in actions]}, f,
+                  indent=2, ensure_ascii=False)
+
+
 def import_profile_file(path):
     """Copies a profile .json picked from anywhere into the saved profiles; returns its name or None."""
     try:
@@ -2258,6 +2266,42 @@ def delete_profile(name):
         pass
 
 
+def small_label(lb):
+    """Small caption text. Done with the font, not a style sheet: a style sheet freezes the
+    label's colours, so they would not follow the light / dark switch."""
+    f = lb.font()
+    f.setPixelSize(10)
+    lb.setFont(f)
+
+
+def apply_ui_mode(dark):
+    """Light or dark look for the settings window and its dialogs (None = the system look)."""
+    if dark is None:
+        return
+    from PyQt5.QtGui import QPalette
+    app = QApplication.instance()
+    if app is None:
+        return
+    app.setStyle("Fusion")
+    if not dark:
+        app.setPalette(app.style().standardPalette())
+        return
+    p = QPalette()
+    base, alt, text = QColor(35, 38, 46), QColor(45, 49, 59), QColor(225, 228, 235)
+    for role, col in ((QPalette.Window, QColor(48, 52, 62)), (QPalette.WindowText, text),
+                      (QPalette.Base, base), (QPalette.AlternateBase, alt),
+                      (QPalette.ToolTipBase, QColor(60, 65, 78)), (QPalette.ToolTipText, text),
+                      (QPalette.Text, text), (QPalette.Button, QColor(60, 65, 78)),
+                      (QPalette.ButtonText, text), (QPalette.BrightText, QColor(255, 90, 90)),
+                      (QPalette.Link, QColor(110, 170, 255)), (QPalette.Highlight, QColor(70, 120, 200)),
+                      (QPalette.HighlightedText, QColor(255, 255, 255))):
+        p.setColor(role, col)
+    dim = QColor(130, 135, 148)
+    for role in (QPalette.Text, QPalette.WindowText, QPalette.ButtonText):
+        p.setColor(QPalette.Disabled, role, dim)
+    app.setPalette(p)
+
+
 class ProfileDialog(QDialog):
     """A 'save as' style window: the saved profiles in a list, in save, load or delete mode."""
 
@@ -2277,8 +2321,8 @@ class ProfileDialog(QDialog):
         if mode == "save" and current != DEFAULT_PROFILE:
             self.ed.setText(current)
         self.file_path = None
-        self.btn_file = QPushButton("Load from file")
-        self.btn_file.clicked.connect(self.pick_file)
+        self.btn_file = QPushButton("Save to file" if mode == "save" else "Load from file")
+        self.btn_file.clicked.connect(self.pick_save_file if mode == "save" else self.pick_file)
         ok_text = {"save": "Save", "load": "Load", "delete": "Delete"}[mode]
         self.btn_ok = QPushButton(ok_text)
         self.btn_ok.setDefault(True)
@@ -2295,7 +2339,7 @@ class ProfileDialog(QDialog):
             lay.addWidget(QLabel("Name"))
             lay.addWidget(self.ed)
         row = QHBoxLayout()
-        if mode == "load":
+        if mode in ("save", "load"):
             row.addWidget(self.btn_file)
         row.addStretch(1)
         row.addWidget(self.btn_ok)
@@ -2305,6 +2349,19 @@ class ProfileDialog(QDialog):
             want = self.names.index(current) if current in self.names else 0
             self.lst.setCurrentRow(want)
         self.row_changed(self.lst.currentRow())
+
+    def pick_save_file(self):
+        base = self.ed.text().strip() or "profile"
+        safe = re.sub(r'[\\/:*?"<>|]+', "_", base)
+        path, _ = QFileDialog.getSaveFileName(self, "Save to file",
+                                              os.path.join(os.path.expanduser("~"), safe + ".json"),
+                                              "Profile files (*.json);;All files (*)")
+        if path:
+            if not os.path.splitext(path)[1]:
+                path += ".json"
+            self.file_path = path
+            self.name = self.ed.text().strip() or os.path.splitext(os.path.basename(path))[0]
+            self.accept()
 
     def pick_file(self):
         path, _ = QFileDialog.getOpenFileName(self, "Load from file", os.path.expanduser("~"),
@@ -2399,7 +2456,7 @@ BAKED_LOOKS = {'default': {'slot_start': '#000050',
                 'slot_transparency': 51,
                 'stairs_transparency': 0,
                 'sphere_transparency': 0,
-                'font_color': 'dark',
+                'font_color': 'white',
                 'stairs_color': '#1a1a00',
                 'sphere_color': '#555500',
                 'sphere_gap': 27,
@@ -2486,6 +2543,13 @@ BAKED_LOOKS = {'default': {'slot_start': '#000050',
 _OLD_CYAN = {'slot_start': '#000000', 'slot_end': '#0d0d0d', 'globe_color': '#00557f',
              'globe_transparency': 13, 'slot_transparency': 78, 'stairs_transparency': 0,
              'sphere_transparency': 0, 'font_color': 'dark', 'sphere_color': '#00557f'}
+# Green Ball before its font turned white: a saved Green Ball that still matches it (nobody
+# changed it) gets the white font; one the user changed is left alone.
+_OLD_GREEN = {'slot_start': '#555500', 'slot_end': '#ffff00', 'globe_color': '#555500',
+              'globe_transparency': 0, 'slot_transparency': 51, 'stairs_transparency': 0,
+              'sphere_transparency': 0, 'font_color': 'dark', 'sphere_color': '#555500'}
+
+
 _OLD_PINGPONG = {'slot_start': '#38bdf8', 'slot_end': '#7c3aed', 'globe_color': '#5500ff',
                  'globe_texture': '', 'globe_transparency': 15, 'slot_transparency': 9,
                  'stairs_transparency': 57, 'sphere_transparency': 0, 'font_color': 'dark',
@@ -2558,6 +2622,8 @@ def clean_config(data):
             cfg["toggle_key"] = data["toggle_key"]
         if isinstance(data.get("stay_on_screen"), bool):
             cfg["stay_on_screen"] = data["stay_on_screen"]
+        if isinstance(data.get("ui_dark"), bool):
+            cfg["ui_dark"] = data["ui_dark"]
         if isinstance(data.get("chord_toggle"), bool):
             cfg["chord_toggle"] = data["chord_toggle"]
         if isinstance(data.get("middle_hold"), bool):
@@ -2606,6 +2672,10 @@ def clean_config(data):
         if "cyanslight" in ts and all(ts["cyanslight"].get(k) == v for k, v in _OLD_CYAN.items()):
             ts["cyanslight"]["font_color"] = "white"      # its default font is white now
         if cfg.get("theme") == "cyanslight" and all(cfg.get(k) == v for k, v in _OLD_CYAN.items()):
+            cfg["font_color"] = "white"
+        if "green_ball" in ts and all(ts["green_ball"].get(k) == v for k, v in _OLD_GREEN.items()):
+            ts["green_ball"]["font_color"] = "white"      # its default font is white now
+        if cfg.get("theme") == "green_ball" and all(cfg.get(k) == v for k, v in _OLD_GREEN.items()):
             cfg["font_color"] = "white"
         if cfg.get("theme") == "pingpong" and _is_old_pingpong(cfg):
             cfg.update(clean_appearance(BAKED_LOOKS["pingpong"]))
@@ -3282,6 +3352,19 @@ class SettingsWindow(QWidget):
         tabs.addTab(self.build_slots_tab(), "Slots")
         tabs.addTab(self.build_custom_tab(cfg), "Customization")
         tabs.currentChanged.connect(lambda _: self.update_preview())
+        # far right of the tab row (under the window's close button): light / dark mode
+        self.persist_ui = lambda dark: None
+        self.ui_dark = cfg.get("ui_dark")
+        apply_ui_mode(self.ui_dark)
+        self.btn_mode = QPushButton()
+        self.btn_mode.setFixedSize(38, 28)
+        mf = self.btn_mode.font()
+        mf.setPointSize(13)
+        self.btn_mode.setFont(mf)
+        self.btn_mode.setCursor(Qt.PointingHandCursor)
+        self.btn_mode.clicked.connect(self.toggle_ui_mode)
+        tabs.setCornerWidget(self.btn_mode, Qt.TopRightCorner)
+        self.refresh_mode_button()
 
         self.btn_save = QPushButton("Save && apply")
         self.btn_save.clicked.connect(self.save)
@@ -3301,6 +3384,24 @@ class SettingsWindow(QWidget):
             sc = QShortcut(QKeySequence(seq), self)      # a text box keeps its own Ctrl+Z
             sc.activated.connect(fn)
             self.undo_shortcuts.append(sc)
+
+    def is_dark_now(self):
+        if self.ui_dark is not None:
+            return bool(self.ui_dark)
+        from PyQt5.QtGui import QPalette
+        return QApplication.palette().color(QPalette.Window).lightness() < 128
+
+    def refresh_mode_button(self):
+        dark = self.is_dark_now()
+        self.btn_mode.setText("\U0001F319" if dark else "\u2600\ufe0f")
+        self.btn_mode.setToolTip("Dark mode (click for light mode)" if dark
+                                 else "Light mode (click for dark mode)")
+
+    def toggle_ui_mode(self):
+        self.ui_dark = not self.is_dark_now()
+        apply_ui_mode(self.ui_dark)
+        self.refresh_mode_button()
+        self.persist_ui(self.ui_dark)
 
     # ================= tab 1: slots
     def stairs_rank(self):
@@ -3494,7 +3595,7 @@ class SettingsWindow(QWidget):
         fade.setWordWrap(True)
         sl.addWidget(fade)
         cap1 = QLabel("Slot transparency")
-        cap1.setStyleSheet("font-size:10px;")
+        small_label(cap1)
         self.sl_slot_t, row1 = self.make_transp(cfg.get("slot_transparency", 0),
                                                 "0% = as it looks now, 100% = invisible")
         sl.addWidget(cap1)
@@ -3506,7 +3607,7 @@ class SettingsWindow(QWidget):
         self.stairs_picker.changed.connect(self.update_preview)
         sv.addWidget(self.stairs_picker, 0, Qt.AlignHCenter)
         cap2 = QLabel("Stairs transparency")
-        cap2.setStyleSheet("font-size:10px;")
+        small_label(cap2)
         self.sl_stairs_t, row2 = self.make_transp(cfg.get("stairs_transparency", 0),
                                                   "0% = as it looks now, 100% = invisible", 90)
         sv.addWidget(cap2)
@@ -3540,7 +3641,7 @@ class SettingsWindow(QWidget):
         tcol = QVBoxLayout()
         tcol.setSpacing(0)
         tcap = QLabel("Globe Transparency")
-        tcap.setStyleSheet("font-size:10px;")
+        small_label(tcap)
         tcol.addWidget(tcap)
         tcol.addLayout(tvl)
         trow = QHBoxLayout()
@@ -4636,6 +4737,12 @@ class SettingsWindow(QWidget):
         dlg = ProfileDialog(self, "save", self.profile_name)
         if dlg.exec_() != QDialog.Accepted or not dlg.name:
             return
+        if dlg.file_path:             # "Save to file": a copy anywhere; the saved profiles stay as they are
+            try:
+                write_profile_file(dlg.file_path, dlg.name, used)
+            except OSError as e:
+                QMessageBox.warning(self, "ClickersKey", "Could not save the file: %s" % e)
+            return
         try:
             save_profile(dlg.name, used)
         except OSError as e:
@@ -4814,6 +4921,7 @@ class SettingsWindow(QWidget):
                "size_mouse": self.sl_mouse.value(), "size_touchpad": self.sl_touch.value(),
                "inner_mouse": self.sl_in_mouse.value(), "inner_touchpad": self.sl_in_touch.value(),
                "pointer_mode": self.cb_mode.currentData(),
+               "ui_dark": self.ui_dark,
                "profile": self.profile_name,
                "activation_button": self.act_button if (self.act_button or self.ck_stay.isChecked()) else 3,
                "toggle_button": self.toggle_button,
@@ -5353,6 +5461,7 @@ class App(QObject):
         self.watcher = None
         self.win = SettingsWindow(self.cfg, self.save_cfg, self.pause_hotkey)
         self.win.persist = self.persist_recorded
+        self.win.persist_ui = self.persist_ui
         self.win.on_import = self.import_settings
         self.recorder = None
 
@@ -5394,6 +5503,13 @@ class App(QObject):
             self._tray_timer.stop()
             self.tray.hide()
             self.tray.show()
+
+    def persist_ui(self, dark):
+        self.cfg["ui_dark"] = dark
+        try:
+            save_config(self.cfg)
+        except OSError:
+            pass
 
     def persist_recorded(self):
         self.cfg["recorded"] = [json.loads(json.dumps(a)) for a in self.win.recorded]
@@ -5546,6 +5662,7 @@ class App(QObject):
         old = self.win
         self.win = SettingsWindow(self.cfg, self.save_cfg, self.pause_hotkey)
         self.win.persist = self.persist_recorded
+        self.win.persist_ui = self.persist_ui
         self.win.on_import = self.import_settings
         old.hide()
         old.deleteLater()
