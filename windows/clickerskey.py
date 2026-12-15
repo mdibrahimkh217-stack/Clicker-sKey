@@ -30,7 +30,7 @@ import time
 
 from PyQt5.QtCore import (Qt, QTimer, QObject, pyqtSignal, pyqtSlot, QPointF, QRectF, QProcess,
                           QBuffer, QIODevice, QPoint)
-from PyQt5.QtGui import (QPainter, QColor, QPen, QBrush, QFont, QCursor,
+from PyQt5.QtGui import (QPalette, QPainter, QColor, QPen, QBrush, QFont, QCursor,
                          QPainterPath, QRadialGradient, QFontMetricsF,
                          QLinearGradient, QIcon, QPixmap, QImage, QImageReader, QRegion, QKeySequence)
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
@@ -848,7 +848,7 @@ def label_angle(p, ranks=None):
 
 
 def btn_name(n):
-    return {0: "null", 2: "Middle wheel button", 3: "Click & hold",
+    return {0: "null", 2: "Middle wheel button", 3: "Right click & hold",
             8: "Side button 1 (back)", 9: "Side button 2 (forward)"}.get(
         n, "Button %d" % n)
 
@@ -1762,6 +1762,38 @@ def delete_profile(name):
         os.remove(_profile_file(name))
     except OSError:
         pass
+
+
+class MarkedSlider(QSlider):
+    """Horizontal slider with small marks under the groove (near / default / far). They are drawn
+    here, not by the style: the style's own tick marks push the groove up, and then the text beside
+    the slider can never sit level with it."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.marks = []
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if not self.marks or self.maximum() <= self.minimum():
+            return
+        from PyQt5.QtWidgets import QStyle, QStyleOptionSlider
+        opt = QStyleOptionSlider()
+        self.initStyleOption(opt)
+        st = self.style()
+        groove = st.subControlRect(QStyle.CC_Slider, opt, QStyle.SC_SliderGroove, self)
+        handle = st.subControlRect(QStyle.CC_Slider, opt, QStyle.SC_SliderHandle, self)
+        span = groove.width() - handle.width()
+        y1 = min(groove.bottom() + 4, self.height() - 4)
+        p = QPainter(self)
+        col = self.palette().color(QPalette.WindowText)
+        col.setAlpha(140)
+        p.setPen(QPen(col, 1))
+        for v in self.marks:
+            x = groove.x() + handle.width() // 2 + QStyle.sliderPositionFromValue(
+                self.minimum(), self.maximum(), v, span, opt.upsideDown)
+            p.drawLine(x, y1, x, y1 + 3)
+        p.end()
 
 
 def small_label(lb):
@@ -3048,6 +3080,17 @@ class SettingsWindow(QWidget):
         main.addLayout(right, 1)
         return w
 
+    def caption_block(self, cap, row):
+        """A caption with its slider right under it, like Globe Transparency."""
+        from PyQt5.QtWidgets import QSizePolicy
+        cap.setSizePolicy(cap.sizePolicy().horizontalPolicy(), QSizePolicy.Fixed)
+        blk = QVBoxLayout()
+        blk.setSpacing(2)        # a little air, as under Globe Transparency
+        blk.setContentsMargins(0, 0, 0, 0)
+        blk.addWidget(cap)
+        blk.addLayout(row)
+        return blk
+
     def make_transp(self, value, tip, width=110):
         """A 0-100 % transparency slider with its % label; returns (slider, row layout)."""
         sl = QSlider(Qt.Horizontal)
@@ -3090,20 +3133,22 @@ class SettingsWindow(QWidget):
         small_label(cap1)
         self.sl_slot_t, row1 = self.make_transp(cfg.get("slot_transparency", 0),
                                                 "0% = as it looks now, 100% = invisible")
-        sl.addWidget(cap1)
-        sl.addLayout(row1)
+        sl.addStretch(1)
+        sl.addLayout(self.caption_block(cap1, row1))
+        sl.addStretch(3)
 
-        self.stairs_box = QGroupBox("Stairs color")
+        self.stairs_box = QGroupBox("Stair color")
         sv = QVBoxLayout(self.stairs_box)
         self.stairs_picker = StairsPicker()          # one fixed-size block: arrows / wheel
         self.stairs_picker.changed.connect(self.update_preview)
         sv.addWidget(self.stairs_picker, 0, Qt.AlignHCenter)
-        cap2 = QLabel("Stairs transparency")
+        cap2 = QLabel("Stair transparency")
         small_label(cap2)
         self.sl_stairs_t, row2 = self.make_transp(cfg.get("stairs_transparency", 0),
                                                   "0% = as it looks now, 100% = invisible", 90)
-        sv.addWidget(cap2)
-        sv.addLayout(row2)
+        sv.addStretch(1)
+        sv.addLayout(self.caption_block(cap2, row2))
+        sv.addStretch(3)
         self.stairs_widgets = []
 
         self.c_globe = ColorCircle(cfg["globe_color"], "Globe colour")
@@ -3219,10 +3264,10 @@ class SettingsWindow(QWidget):
         self.btn_btn_rec = QPushButton("Record")
         self.btn_btn_rec.clicked.connect(self.toggle_btn_record)
         self.btn_btn_reset = QPushButton("Reset")
-        self.btn_btn_reset.setToolTip("Back to the default: Click & hold.\n"
+        self.btn_btn_reset.setToolTip("Back to the default: Right click & hold.\n"
                                       "With 'Stays on screen' ticked it clears the mouse key instead "
                                       "(null): then only the on-screen globe is used.")
-        self.ed_btn.setToolTip("Click & hold = press and hold the right button.\n"
+        self.ed_btn.setToolTip("Right click & hold = press and hold the right button.\n"
                                "Record to use another mouse button instead: the middle wheel "
                                "button or a side button.\n"
                                "The middle button cannot also turn ClickersKey on or off by a "
@@ -3304,18 +3349,17 @@ class SettingsWindow(QWidget):
         left = QVBoxLayout()
         crow = QHBoxLayout()
         crow.addWidget(sbox, 0)
-        crow.addWidget(self.stairs_box, 0)       # Stairs color sits a little further left now
+        crow.addWidget(self.stairs_box, 0)       # Stair color sits a little further left now
         crow.addWidget(theme_box, 1)
         left.addLayout(crow)
         left.addLayout(grow2)
         left.addWidget(zbox)
         self.c_sphere = ColorCircle(cfg.get("sphere_color", "#080a12"), "Sphere colour")
         self.c_sphere.changed.connect(self.update_preview)
-        self.sl_gap = QSlider(Qt.Horizontal)
+        self.sl_gap = MarkedSlider(Qt.Horizontal)
         self.sl_gap.setRange(SPHERE_GAP_MIN, SPHERE_GAP_MAX)
         self.sl_gap.setValue(int(cfg.get("sphere_gap", SPHERE_GAP_DEFAULT)))
-        self.sl_gap.setTickPosition(QSlider.TicksBelow)
-        self.sl_gap.setTickInterval(SPHERE_GAP_DEFAULT - SPHERE_GAP_MIN)   # ticks: near, default, far
+        self.sl_gap.marks = [SPHERE_GAP_MIN, SPHERE_GAP_DEFAULT, SPHERE_GAP_MAX]   # near, default, far
         self.lb_gap = QLabel()
         self.lb_gap.setMinimumWidth(80)
 
@@ -3329,7 +3373,7 @@ class SettingsWindow(QWidget):
         srow3 = QHBoxLayout()
         srow3.addWidget(self.c_sphere)
         sph_hint = QLabel("Label background")
-        sph_hint.setToolTip("The stairs sphere keeps its own color, taken from Stairs color.")
+        sph_hint.setToolTip("The stairs sphere keeps its own color, taken from Stair color.")
         srow3.addWidget(sph_hint)
         srow3.addSpacing(40)
         self.stex_path = cfg.get("sphere_texture", "") or ""
@@ -3344,9 +3388,11 @@ class SettingsWindow(QWidget):
         srow3.addWidget(lb_stex)
         srow3.addStretch(1)
         drow = QHBoxLayout()
-        drow.addWidget(QLabel("Distance:  near"))
+        lb_near = QLabel("Distance:  near")
+        lb_far = QLabel("far")
+        drow.addWidget(lb_near)
         drow.addWidget(self.sl_gap, 1)
-        drow.addWidget(QLabel("far"))
+        drow.addWidget(lb_far)
         drow.addWidget(self.lb_gap)
         self.sl_gap.setToolTip("The middle mark is the default distance")
         sph_box = QGroupBox("Sphere color and distance  (middle mark = default distance)")
@@ -3420,7 +3466,7 @@ class SettingsWindow(QWidget):
                                  "ClickersKey on or off at once")
         oform.addRow(self.ck_chord)
         # the middle button cannot be both "turn on/off" (long hold) and the globe trigger:
-        # ticking the hold box gives the trigger back to Click & hold (right button)
+        # ticking the hold box gives the trigger back to Right click & hold (right button)
         self.ck_middle.clicked.connect(self.middle_hold_clicked)
         self.ck_middle.toggled.connect(self.sp_middle.setEnabled)
         if self.act_button == 2:
