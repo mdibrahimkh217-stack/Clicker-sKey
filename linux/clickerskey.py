@@ -5020,12 +5020,23 @@ class SettingsWindow(QWidget):
             "License: GNU General Public License v3 or later (GPL-3.0-or-later).<br>"
             "<small>This program comes with ABSOLUTELY NO WARRANTY. It is free software: "
             "you may redistribute and modify it under the terms of the GPL.</small>" % APP_VERSION)
+        donate_btn = box.addButton("Donate", QMessageBox.ActionRole)     # left of License
         lic_btn = box.addButton("License...", QMessageBox.ActionRole)
         box.addButton(QMessageBox.Ok)
         box.setDefaultButton(box.button(QMessageBox.Ok))
         box.exec_()
-        if box.clickedButton() is lic_btn:
+        if box.clickedButton() is donate_btn:
+            self.open_donate_page()
+        elif box.clickedButton() is lic_btn:
             self.show_license()
+
+    def open_donate_page(self):
+        url = "https://jackibrahim.itch.io/clickers-key"
+        from PyQt5.QtCore import QUrl
+        from PyQt5.QtGui import QDesktopServices
+        if not QDesktopServices.openUrl(QUrl(url)):
+            import webbrowser
+            webbrowser.open(url)
 
     def show_license(self):
         dlg = QDialog(self)
