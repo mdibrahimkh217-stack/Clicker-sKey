@@ -96,7 +96,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.43.1"
+APP_VERSION = "0.43.2"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -2416,9 +2416,12 @@ class ProfileDialog(QDialog):
     def accept_now(self):
         if self.mode == "save":
             name = self.ed.text().strip()
-            if not name:
-                QMessageBox.warning(self, "ClickersKey", "Type a name for the profile.")
-                return
+            if not name:                       # nothing typed: the next free "Profile N"
+                taken = [n.lower() for n in self.names]
+                k = 1
+                while "profile %d" % k in taken:
+                    k += 1
+                name = "Profile %d" % k
             if name.lower() == DEFAULT_PROFILE.lower():
                 QMessageBox.warning(self, "ClickersKey",
                                     "\"Default\" is built in and cannot be replaced. Pick another name.")
@@ -3481,7 +3484,7 @@ class SettingsWindow(QWidget):
         self.act_list = QListWidget()
         self.act_list.setSelectionMode(QListWidget.ExtendedSelection)   # Shift / Ctrl + click, Ctrl+A
         self.lb_profile = QLabel()
-        self.btn_psave = QPushButton("Save profile")
+        self.btn_psave = QPushButton("Save profile\nor slots")
         self.btn_pload = QPushButton("Load profile")
         self.btn_pdel = QPushButton("Delete profile")
         self.btn_adel = QPushButton("Delete action")
@@ -3492,8 +3495,10 @@ class SettingsWindow(QWidget):
         self.btn_pdel.clicked.connect(self.profile_delete)
         pbtns = QVBoxLayout()
         pbtns.addSpacing(self.lb_profile.sizeHint().height() + 14)   # level with the list, below the profile line
+        w_small = max(b.sizeHint().width() for b in (self.btn_pload, self.btn_pdel, self.btn_adel))
         for b in (self.btn_psave, self.btn_pload, self.btn_pdel, self.btn_adel):
-            pbtns.addWidget(b)
+            b.setFixedWidth(w_small)        # same width for all four; Save is two lines, so it is taller
+            pbtns.addWidget(b, 0, Qt.AlignLeft)
         pbtns.addStretch(1)
         alist = QVBoxLayout()
         alist.addWidget(self.lb_profile)
