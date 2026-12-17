@@ -96,7 +96,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.43.2"
+APP_VERSION = "0.43.3"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -3412,6 +3412,7 @@ class SettingsWindow(QWidget):
         main = QVBoxLayout(self)
         main.addWidget(tabs, 1)
         main.addLayout(brow)
+        self.fit_to_screen(tabs, main)
 
         self.refresh_list(select=0)
         self.undo_shortcuts = []
@@ -3419,6 +3420,26 @@ class SettingsWindow(QWidget):
             sc = QShortcut(QKeySequence(seq), self)      # a text box keeps its own Ctrl+Z
             sc.activated.connect(fn)
             self.undo_shortcuts.append(sc)
+
+    def fit_to_screen(self, tabs, main):
+        """On a screen too small for the whole window (e.g. 1366x768) the tabs scroll instead,
+        so that Save && apply and Close to tray stay in view. A big screen is left as it was."""
+        from PyQt5.QtWidgets import QFrame, QScrollArea
+        scr = QApplication.primaryScreen()
+        if scr is None:
+            return
+        avail = scr.availableGeometry()
+        max_w, max_h = avail.width() - 12, avail.height() - 48      # room for the title bar and frame
+        need = self.minimumSizeHint()
+        if need.width() <= max_w and need.height() <= max_h:
+            return
+        main.removeWidget(tabs)
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QFrame.NoFrame)
+        sa.setWidget(tabs)
+        main.insertWidget(0, sa, 1)
+        self.resize(min(need.width(), max_w), min(need.height(), max_h))
 
     def is_dark_now(self):
         if self.ui_dark is not None:

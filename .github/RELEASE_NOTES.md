@@ -1,10 +1,16 @@
-## Clicker's Key 0.43.2 (Linux and Windows)
+## Clicker's Key 0.43.3 (Linux and Windows)
 
 **Hold right-click, flick, release.** Your few most-used keys, one flick away from the mouse.
 Download the `.deb` for **Linux (X11, e.g. Linux Mint Cinnamon)** or `ClickersKey-Setup.exe` for **Windows**.
-On Linux, double-click the `.deb` or run `sudo apt install ./clickerskey_0.43.2_all.deb`.
+On Linux, double-click the `.deb` or run `sudo apt install ./clickerskey_0.43.3_all.deb`.
 
 ### What's new
+
+- **Fits small screens:** on a small screen (for example 1366x768) the settings window used to be taller
+  than the screen, so **Save & apply** and **Close to tray** were out of sight. Now the tabs scroll
+  when needed and both buttons always stay visible. On a bigger screen nothing changes.
+
+### Also new since 0.42.2
 
 - **Donate:** the About window has a **Donate** button, left of **License...**. It opens the
   Clicker's Key page on itch.io in your browser.
