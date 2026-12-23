@@ -1,0 +1,25 @@
+name: Windows source release
+on:
+  push:
+    tags: ['publish-win-src']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: git archive --format=zip --prefix=clickerskey-src-win-0.44.0/ -o clickerskey-src-win-0_44_0.zip HEAD:windows
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: win-v0.44.0
+          name: "Clicker's Key for Windows 0.44.0 (source)"
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: clickerskey-src-win-0_44_0.zip
+          body: |
+            `clickerskey-src-win-0_44_0.zip` is the Windows source (PyQt5). No installer is included in this release.
+
+            - Profile menu in the tray, below Turn off.
+            - The About window's close button works.
+            - Distance slider labels are now **Near** and **Far**.
