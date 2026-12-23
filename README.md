@@ -3,7 +3,8 @@
 <p align="center"><b>A tiny mouse-driven key launcher: hold right-click, flick, release, and your<br>most-used keys fire without your hand leaving the mouse.</b></p>
 
 <p align="center">
-  <a href="https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases/latest"><img alt="version" src="https://img.shields.io/github/v/release/mdibrahimkh217-stack/Clicker-sKey?label=version"></a>
+  <a href="https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases?q=linux-v"><img alt="Linux version" src="https://img.shields.io/github/v/release/mdibrahimkh217-stack/Clicker-sKey?filter=linux-v*&label=Linux"></a>
+  <a href="https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases?q=win-v"><img alt="Windows version" src="https://img.shields.io/github/v/release/mdibrahimkh217-stack/Clicker-sKey?filter=win-v*&label=Windows"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-lightgrey">
   <img alt="display server" src="https://img.shields.io/badge/Linux-X11-brightgreen">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-PyQt6%20%2F%20PyQt5-blue">
@@ -41,7 +42,7 @@ day (F11, Esc, Enter, Alt+Tab...) under your hand, and leaves the rest to the re
 - **Stays on screen:** keep the globe on your screen without its spheres; hover it and they appear, drag it anywhere.
 - **Sphere texture, Spotlight and solid spheres:** put your own picture on the label spheres, or switch the soft glow off.
 - **Globe size from 30 %:** tiny globe, spheres stay readable.
-- **Profiles from the tray:** switch every slot at once from the Profile menu (in the source now, coming in the next release).
+- **Profiles from the tray:** switch every slot at once from the Profile menu.
 - Lives in the system tray; starts quietly at login without opening any window.
 
 ## 💻 Platforms
@@ -51,7 +52,7 @@ day (F11, Esc, Enter, Alt+Tab...) under your hand, and leaves the rest to the re
 
 ## 📦 Install
 
-Download from the [latest release](https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases/latest).
+Linux and Windows are released separately: [Linux releases](https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases?q=linux-v) · [Windows releases](https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases?q=win-v).
 
 **Linux:** double-click the `.deb` file, or run `sudo apt install ./clickerskey_<version>_all.deb`.
 Then start "Clicker's Key" from your menu.
