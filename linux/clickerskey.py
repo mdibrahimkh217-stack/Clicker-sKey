@@ -30,18 +30,45 @@ import sys
 import threading
 import time
 
-from PyQt5.QtCore import (Qt, QTimer, QObject, pyqtSignal, pyqtSlot, QPointF, QRectF, QProcess,
-                          QBuffer, QIODevice, QPoint)
-from PyQt5.QtGui import (QPalette, QPainter, QColor, QPen, QBrush, QFont, QCursor,
-                         QPainterPath, QRadialGradient, QFontMetricsF,
-                         QLinearGradient, QIcon, QPixmap, QImage, QImageReader, QRegion, QKeySequence)
-from PyQt5.QtNetwork import QLocalServer, QLocalSocket
-from PyQt5.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QAction,
-                             QListWidget, QPushButton, QLabel, QLineEdit, QComboBox, QShortcut,
-                             QSpinBox, QHBoxLayout, QVBoxLayout, QFormLayout, QGridLayout,
-                             QMessageBox, QGroupBox, QTabWidget, QColorDialog, QSlider, QCheckBox,
-                             QDialog, QRadioButton, QButtonGroup, QFileDialog, QInputDialog,
-                             QScrollArea, QTextBrowser, QToolButton)
+# PyQt6 first, PyQt5 where it is not installed. Scoped enum names work in both.
+try:
+    from PyQt6.QtCore import (Qt, QTimer, QObject, pyqtSignal, pyqtSlot, QPointF, QRectF, QProcess,
+                              QBuffer, QIODevice, QPoint)
+    from PyQt6.QtGui import (QAction, QShortcut, QPalette, QPainter, QColor, QPen, QBrush, QFont, QCursor,
+                             QPainterPath, QRadialGradient, QFontMetricsF,
+                             QLinearGradient, QIcon, QPixmap, QImage, QImageReader, QRegion, QKeySequence)
+    from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+    from PyQt6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QListWidget, QPushButton, QLabel, QLineEdit, QComboBox, 
+                                 QSpinBox, QHBoxLayout, QVBoxLayout, QFormLayout, QGridLayout,
+                                 QMessageBox, QGroupBox, QTabWidget, QColorDialog, QSlider, QCheckBox,
+                                 QDialog, QRadioButton, QButtonGroup, QFileDialog, QInputDialog,
+                                 QScrollArea, QTextBrowser, QToolButton,
+                             QStyleFactory)
+    PYQT = 6
+except ImportError:
+    from PyQt5.QtCore import (Qt, QTimer, QObject, pyqtSignal, pyqtSlot, QPointF, QRectF, QProcess,
+                              QBuffer, QIODevice, QPoint)
+    from PyQt5.QtGui import (QPalette, QPainter, QColor, QPen, QBrush, QFont, QCursor,
+                             QPainterPath, QRadialGradient, QFontMetricsF,
+                             QLinearGradient, QIcon, QPixmap, QImage, QImageReader, QRegion, QKeySequence)
+    from PyQt5.QtNetwork import QLocalServer, QLocalSocket
+    from PyQt5.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QListWidget, QPushButton, QLabel, QLineEdit, QComboBox, 
+                                 QSpinBox, QHBoxLayout, QVBoxLayout, QFormLayout, QGridLayout,
+                                 QMessageBox, QGroupBox, QTabWidget, QColorDialog, QSlider, QCheckBox,
+                                 QDialog, QRadioButton, QButtonGroup, QFileDialog, QInputDialog,
+                                 QScrollArea, QTextBrowser, QToolButton, QAction, QShortcut,
+                             QStyleFactory)
+    PYQT = 5
+
+
+def _gpos(ev):
+    return ev.globalPosition().toPoint() if PYQT == 6 else ev.globalPos()
+
+
+def _pos(ev):
+    return ev.position().toPoint() if PYQT == 6 else ev.pos()
+
+
 from Xlib import X, XK, display as xdisplay
 from Xlib.ext import xtest, xinput
 from Xlib.protocol import event as xevent
@@ -96,7 +123,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.43.3"
+APP_VERSION = "0.45.1"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -1231,7 +1258,7 @@ class ClassicTheme(Theme):
     def paint(self, qp, c, ring, rot, style):
         qp.save()
         qp.setOpacity(qp.opacity() * (1.0 - style.globe_transp / 100.0))   # Globe Transparency
-        qp.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        qp.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         g = QRadialGradient(c, GLOBE_R)
         g.setColorAt(0.0, style.globe_center())
         g.setColorAt(1.0, style.globe_edge())
@@ -1249,7 +1276,7 @@ class ClassicTheme(Theme):
             v.setColorAt(0.0, QColor(0, 0, 0, 0))
             v.setColorAt(0.65, QColor(0, 0, 0, 0))
             v.setColorAt(1.0, QColor(0, 0, 0, 90))
-            qp.setPen(Qt.NoPen)
+            qp.setPen(Qt.PenStyle.NoPen)
             qp.setBrush(QBrush(v))
             qp.drawEllipse(c, GLOBE_R, GLOBE_R)
             qp.restore()
@@ -1479,20 +1506,20 @@ def _tex_bubble(tex, rx, ry, ux, uy, L, ks, spot):
         _bubble_cache.clear()
     S = 2
     cx, cy = w / 2.0, h / 2.0
-    img = QImage(w * S, h * S, QImage.Format_ARGB32_Premultiplied)
+    img = QImage(w * S, h * S, QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(0)
     p = QPainter(img)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     p.scale(S, S)
     p.drawPixmap(QRectF(cx - rx, cy - ry, 2 * rx, 2 * ry), tex, QRectF(tex.rect()))
     p.resetTransform()
-    mask = QImage(w * S, h * S, QImage.Format_ARGB32_Premultiplied)
+    mask = QImage(w * S, h * S, QImage.Format.Format_ARGB32_Premultiplied)
     mask.fill(0)
     m = QPainter(mask)
-    m.setRenderHint(QPainter.Antialiasing)
+    m.setRenderHint(QPainter.RenderHint.Antialiasing)
     m.scale(S, S)
-    m.setPen(Qt.NoPen)
+    m.setPen(Qt.PenStyle.NoPen)
     if spot:
         g = QLinearGradient(cx - ux * L, cy - uy * L, cx + ux * L, cy + uy * L)
         g.setColorAt(0.0, QColor(0, 0, 0, int(255 * ks)))
@@ -1503,7 +1530,7 @@ def _tex_bubble(tex, rx, ry, ux, uy, L, ks, spot):
         m.setBrush(QColor(0, 0, 0, int(255 * ks)))
     m.drawEllipse(QPointF(cx, cy), rx, ry)
     m.end()
-    p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
     p.drawImage(0, 0, mask)
     p.end()
     _bubble_cache[key] = img
@@ -1549,7 +1576,7 @@ def draw_labels(qp, c, ring, rot=0.0, style=None):
             img, iw, ih = _tex_bubble(style.stex, rx, ry, ux, uy, L, ks, spot)
             qp.drawImage(QRectF(lx - iw / 2.0, ly - ih / 2.0, iw, ih), img)
         else:
-            qp.setPen(Qt.NoPen)
+            qp.setPen(Qt.PenStyle.NoPen)
             if spot:
                 grad = QLinearGradient(lx - ux * L, ly - uy * L, lx + ux * L, ly + uy * L)
                 grad.setColorAt(0.0, QColor(*col, int(255 * ks)))
@@ -1565,7 +1592,7 @@ def draw_labels(qp, c, ring, rot=0.0, style=None):
             lw = fm.horizontalAdvance(line)
             y = ly - h / 2.0 + k * lh + fm.ascent()
             path.addText(QPointF(lx - lw / 2.0, y), font, line)
-        qp.setPen(Qt.NoPen)
+        qp.setPen(Qt.PenStyle.NoPen)
         qp.setBrush(style.font_qcolor())
         qp.drawPath(path)
 
@@ -1576,12 +1603,12 @@ class Overlay(QWidget):
         super().__init__()
         self.model = model
         self.show_labels = True
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint |
-                            Qt.Tool | Qt.X11BypassWindowManagerHint |
-                            Qt.WindowTransparentForInput |
-                            Qt.WindowDoesNotAcceptFocus)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
+                            Qt.WindowType.Tool | Qt.WindowType.X11BypassWindowManagerHint |
+                            Qt.WindowType.WindowTransparentForInput |
+                            Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.resize(SIZE, SIZE)
         self.origin = QPointF(0, 0)
         self.theme = THEMES[THEME]()
@@ -1674,8 +1701,12 @@ class Overlay(QWidget):
 
     def paintEvent(self, _):
         qp = QPainter(self)
-        qp.setRenderHint(QPainter.Antialiasing)
-        qp.setRenderHint(QPainter.SmoothPixmapTransform)
+        # wipe the whole square to fully transparent first, so no style or stale frame shows as a box
+        qp.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        qp.fillRect(self.rect(), QColor(0, 0, 0, 0))
+        qp.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        qp.setRenderHint(QPainter.RenderHint.Antialiasing)
+        qp.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         qp.translate(self.width() / 2.0, self.height() / 2.0)
         qp.scale(self.scale, self.scale)
         c = QPointF(0.0, 0.0)
@@ -1689,6 +1720,37 @@ class Overlay(QWidget):
         qp.end()
 
 
+class Catcher(QWidget):
+    """The mouse area of the pinned globe: a window with nothing in it, under the painted one.
+    Only this one is resized and shaped, so the compositor has nothing old to flash."""
+    def __init__(self, pin):
+        super().__init__()
+        self.pin = pin
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
+                            Qt.WindowType.Tool | Qt.WindowType.X11BypassWindowManagerHint |
+                            Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+
+    def paintEvent(self, _):
+        qp = QPainter(self)
+        qp.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        qp.fillRect(self.rect(), QColor(0, 0, 0, 0))
+        qp.end()
+
+    def mousePressEvent(self, ev):
+        self.pin.mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        self.pin.mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        self.pin.mouseReleaseEvent(ev)
+
+    def wheelEvent(self, ev):
+        self.pin.wheelEvent(ev)
+
+
 class PinnedOverlay(Overlay):
     """"Stays on screen": the globe sits on the screen without its spheres. Hover it for the
     'Hold before the globe appears' time and the spheres appear and it works (left click fires
@@ -1699,11 +1761,13 @@ class PinnedOverlay(Overlay):
 
     def __init__(self, model):
         super().__init__(model)
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint |
-                            Qt.Tool | Qt.X11BypassWindowManagerHint |
-                            Qt.WindowDoesNotAcceptFocus)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
+                            Qt.WindowType.Tool | Qt.WindowType.X11BypassWindowManagerHint |
+                            Qt.WindowType.WindowTransparentForInput |
+                            Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.catcher = Catcher(self)
         self.show_labels = False
         self.expanded = False
         self.suspended = False
@@ -1737,17 +1801,16 @@ class PinnedOverlay(Overlay):
         self.apply_mask()
 
     def apply_mask(self):
-        """Only the area that reacts to the mouse changes (the X 'input shape'). The window itself
-        stays fully painted (transparent outside the globe), so nothing stale or empty can ever
-        be uncovered when the spheres appear: that was the occasional flash."""
-        side = self.full_px()
-        d = side if self.expanded else min(side, self.idle_px())
-        o = (side - d) // 2
-        reg = QRegion(o, o, d, d, QRegion.Ellipse)
+        """Sizes the mouse area (the blank catcher window). The painted window is left alone:
+        changing its shape made the compositor flash an old picture."""
+        d = min(self.full_px(), self.full_px() if self.expanded else self.idle_px())
+        x, y = int(self.origin.x()) - d // 2, int(self.origin.y()) - d // 2
+        self.catcher.setGeometry(x, y, d, d)
+        reg = QRegion(0, 0, d, d, QRegion.RegionType.Ellipse)
         if self.shape_ok and self.set_input_shape(reg):
             return
         self.shape_ok = False
-        self.setMask(reg)                           # fallback: the old way
+        self.catcher.setMask(reg)                   # fallback: the old way
 
     def let_click_through(self):
         """For a moment the whole globe lets the mouse through to the program below."""
@@ -1761,7 +1824,7 @@ class PinnedOverlay(Overlay):
                 self.xdisp = xdisplay.Display()
             from Xlib import X
             from Xlib.ext import shape
-            win = self.xdisp.create_resource_object("window", int(self.winId()))
+            win = self.xdisp.create_resource_object("window", int(self.catcher.winId()))
             rects = [(r.x(), r.y(), r.width(), r.height()) for r in reg.rects()]
             win.shape_rectangles(shape.SO.Set, shape.SK.Input, X.Unsorted, 0, 0, rects)
             self.xdisp.sync()
@@ -1790,7 +1853,9 @@ class PinnedOverlay(Overlay):
         self.suspended = False
         self.collapse()
         self.apply_geometry()
+        self.catcher.show()
         self.show()
+        self.raise_()                               # painted window above the blank one
         self.poll.start(40)
 
     def stop(self):
@@ -1802,6 +1867,7 @@ class PinnedOverlay(Overlay):
         self.pressing = False
         self.dragging = False
         self.hide()
+        self.catcher.hide()
 
     # --- states
     def expand(self):
@@ -1859,9 +1925,9 @@ class PinnedOverlay(Overlay):
 
     # --- mouse
     def mousePressEvent(self, ev):
-        if ev.button() != Qt.LeftButton:
+        if ev.button() != Qt.MouseButton.LeftButton:
             return
-        gp = ev.globalPos()
+        gp = _gpos(ev)
         self.pressing = True
         self.press_pos = gp
         self.dragging = False
@@ -1871,7 +1937,7 @@ class PinnedOverlay(Overlay):
     def mouseMoveEvent(self, ev):
         if not self.pressing:
             return
-        gp = ev.globalPos()
+        gp = _gpos(ev)
         if not self.dragging:
             if math.hypot(gp.x() - self.press_pos.x(), gp.y() - self.press_pos.y()) < 6:
                 return                              # still a click, not a drag
@@ -1881,7 +1947,7 @@ class PinnedOverlay(Overlay):
         self.apply_geometry()
 
     def mouseReleaseEvent(self, ev):
-        if ev.button() != Qt.LeftButton or not self.pressing:
+        if ev.button() != Qt.MouseButton.LeftButton or not self.pressing:
             return
         self.pressing = False
         if self.dragging:
@@ -2279,16 +2345,19 @@ class MarkedSlider(QSlider):
         super().paintEvent(e)
         if not self.marks or self.maximum() <= self.minimum():
             return
-        from PyQt5.QtWidgets import QStyle, QStyleOptionSlider
+        if PYQT == 6:
+            from PyQt6.QtWidgets import QStyle, QStyleOptionSlider
+        else:
+            from PyQt5.QtWidgets import QStyle, QStyleOptionSlider
         opt = QStyleOptionSlider()
         self.initStyleOption(opt)
         st = self.style()
-        groove = st.subControlRect(QStyle.CC_Slider, opt, QStyle.SC_SliderGroove, self)
-        handle = st.subControlRect(QStyle.CC_Slider, opt, QStyle.SC_SliderHandle, self)
+        groove = st.subControlRect(QStyle.ComplexControl.CC_Slider, opt, QStyle.SubControl.SC_SliderGroove, self)
+        handle = st.subControlRect(QStyle.ComplexControl.CC_Slider, opt, QStyle.SubControl.SC_SliderHandle, self)
         span = groove.width() - handle.width()
         y1 = min(groove.bottom() + 4, self.height() - 4)
         p = QPainter(self)
-        col = self.palette().color(QPalette.WindowText)
+        col = self.palette().color(QPalette.ColorRole.WindowText)
         col.setAlpha(140)
         p.setPen(QPen(col, 1))
         for v in self.marks:
@@ -2306,31 +2375,50 @@ def small_label(lb):
     lb.setFont(f)
 
 
+def kvantum_active():
+    app = QApplication.instance()
+    return app is not None and app.style().objectName().lower().startswith("kvantum")
+
+
+def use_kvantum(app):
+    """Pick the Kvantum style when the user has set Kvantum up (an explicit QT_STYLE_OVERRIDE wins)."""
+    if os.environ.get("QT_STYLE_OVERRIDE"):
+        return
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    if os.path.isfile(os.path.join(base, "Kvantum", "kvantum.kvconfig")):
+        for key in QStyleFactory.keys():
+            if key.lower() == "kvantum":
+                app.setStyle(key)
+
+
 def apply_ui_mode(dark):
     """Light or dark look for the settings window and its dialogs (None = the system look)."""
     if dark is None:
         return
-    from PyQt5.QtGui import QPalette
+    if PYQT == 6:
+        from PyQt6.QtGui import QPalette
+    else:
+        from PyQt5.QtGui import QPalette
     app = QApplication.instance()
-    if app is None:
-        return
-    app.setStyle("Fusion")
+    if app is None or kvantum_active():
+        return                      # the Kvantum theme decides the colours
+    app.setStyle("Fusion")          # only for a forced light / dark look
     if not dark:
         app.setPalette(app.style().standardPalette())
         return
     p = QPalette()
     base, alt, text = QColor(35, 38, 46), QColor(45, 49, 59), QColor(225, 228, 235)
-    for role, col in ((QPalette.Window, QColor(48, 52, 62)), (QPalette.WindowText, text),
-                      (QPalette.Base, base), (QPalette.AlternateBase, alt),
-                      (QPalette.ToolTipBase, QColor(60, 65, 78)), (QPalette.ToolTipText, text),
-                      (QPalette.Text, text), (QPalette.Button, QColor(60, 65, 78)),
-                      (QPalette.ButtonText, text), (QPalette.BrightText, QColor(255, 90, 90)),
-                      (QPalette.Link, QColor(110, 170, 255)), (QPalette.Highlight, QColor(70, 120, 200)),
-                      (QPalette.HighlightedText, QColor(255, 255, 255))):
+    for role, col in ((QPalette.ColorRole.Window, QColor(48, 52, 62)), (QPalette.ColorRole.WindowText, text),
+                      (QPalette.ColorRole.Base, base), (QPalette.ColorRole.AlternateBase, alt),
+                      (QPalette.ColorRole.ToolTipBase, QColor(60, 65, 78)), (QPalette.ColorRole.ToolTipText, text),
+                      (QPalette.ColorRole.Text, text), (QPalette.ColorRole.Button, QColor(60, 65, 78)),
+                      (QPalette.ColorRole.ButtonText, text), (QPalette.ColorRole.BrightText, QColor(255, 90, 90)),
+                      (QPalette.ColorRole.Link, QColor(110, 170, 255)), (QPalette.ColorRole.Highlight, QColor(70, 120, 200)),
+                      (QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))):
         p.setColor(role, col)
     dim = QColor(130, 135, 148)
-    for role in (QPalette.Text, QPalette.WindowText, QPalette.ButtonText):
-        p.setColor(QPalette.Disabled, role, dim)
+    for role in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText, QPalette.ColorRole.ButtonText):
+        p.setColor(QPalette.ColorGroup.Disabled, role, dim)
     app.setPalette(p)
 
 
@@ -2429,7 +2517,7 @@ class ProfileDialog(QDialog):
             if name.lower() in [n.lower() for n in self.names]:
                 if QMessageBox.question(self, "ClickersKey",
                                         "A profile named \"%s\" already exists. Replace it?" % name
-                                        ) != QMessageBox.Yes:
+                                        ) != QMessageBox.StandardButton.Yes:
                     return
                 name = next(n for n in self.names if n.lower() == name.lower())
             self.name = name
@@ -2442,7 +2530,7 @@ class ProfileDialog(QDialog):
                 if self.name == DEFAULT_PROFILE:
                     return
                 if QMessageBox.question(self, "ClickersKey",
-                                        "Delete the profile \"%s\"?" % self.name) != QMessageBox.Yes:
+                                        "Delete the profile \"%s\"?" % self.name) != QMessageBox.StandardButton.Yes:
                     return
         self.accept()
 
@@ -2888,14 +2976,14 @@ def apply_config(cfg):
 
 # ------------------------------------------------------- key recording
 _SPECIAL = {
-    Qt.Key_Escape: "Escape", Qt.Key_Return: "Return", Qt.Key_Enter: "Return",
-    Qt.Key_Tab: "Tab", Qt.Key_Backtab: "Tab", Qt.Key_Backspace: "BackSpace",
-    Qt.Key_Delete: "Delete", Qt.Key_Insert: "Insert", Qt.Key_Home: "Home",
-    Qt.Key_End: "End", Qt.Key_PageUp: "Prior", Qt.Key_PageDown: "Next",
-    Qt.Key_Left: "Left", Qt.Key_Right: "Right", Qt.Key_Up: "Up", Qt.Key_Down: "Down",
-    Qt.Key_Space: "space", Qt.Key_Print: "Print", Qt.Key_Pause: "Pause",
-    Qt.Key_CapsLock: "Caps_Lock", Qt.Key_NumLock: "Num_Lock",
-    Qt.Key_ScrollLock: "Scroll_Lock", Qt.Key_Menu: "Menu",
+    Qt.Key.Key_Escape: "Escape", Qt.Key.Key_Return: "Return", Qt.Key.Key_Enter: "Return",
+    Qt.Key.Key_Tab: "Tab", Qt.Key.Key_Backtab: "Tab", Qt.Key.Key_Backspace: "BackSpace",
+    Qt.Key.Key_Delete: "Delete", Qt.Key.Key_Insert: "Insert", Qt.Key.Key_Home: "Home",
+    Qt.Key.Key_End: "End", Qt.Key.Key_PageUp: "Prior", Qt.Key.Key_PageDown: "Next",
+    Qt.Key.Key_Left: "Left", Qt.Key.Key_Right: "Right", Qt.Key.Key_Up: "Up", Qt.Key.Key_Down: "Down",
+    Qt.Key.Key_Space: "space", Qt.Key.Key_Print: "Print", Qt.Key.Key_Pause: "Pause",
+    Qt.Key.Key_CapsLock: "Caps_Lock", Qt.Key.Key_NumLock: "Num_Lock",
+    Qt.Key.Key_ScrollLock: "Scroll_Lock", Qt.Key.Key_Menu: "Menu",
 }
 _PUNCT = {"-": "minus", "=": "equal", "[": "bracketleft", "]": "bracketright",
           ";": "semicolon", "'": "apostrophe", ",": "comma", ".": "period",
@@ -2906,8 +2994,8 @@ _SHIFTED = {"+": "plus", "!": "exclam", "@": "at", "#": "numbersign", "$": "doll
             "(": "parenleft", ")": "parenright", "_": "underscore", "{": "braceleft",
             "}": "braceright", ":": "colon", "\"": "quotedbl", "<": "less", ">": "greater",
             "?": "question", "~": "asciitilde", "|": "bar"}
-_MODS_ONLY = (Qt.Key_Control, Qt.Key_Alt, Qt.Key_Shift, Qt.Key_Meta,
-              Qt.Key_AltGr, Qt.Key_Super_L, Qt.Key_Super_R)
+_MODS_ONLY = (Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_Shift, Qt.Key.Key_Meta,
+              Qt.Key.Key_AltGr, Qt.Key.Key_Super_L, Qt.Key.Key_Super_R)
 
 
 def keysyms_from_event(ev):
@@ -2917,8 +3005,8 @@ def keysyms_from_event(ev):
         return None
     if k in _SPECIAL:
         base = _SPECIAL[k]
-    elif Qt.Key_F1 <= k <= Qt.Key_F35:
-        base = "F%d" % (k - Qt.Key_F1 + 1)
+    elif Qt.Key.Key_F1 <= k <= Qt.Key.Key_F35:
+        base = "F%d" % (k - Qt.Key.Key_F1 + 1)
     elif 32 < k < 127:
         ch = chr(k).lower()
         base = _PUNCT.get(ch, _SHIFTED.get(ch, ch))
@@ -2926,13 +3014,13 @@ def keysyms_from_event(ev):
         return None
     mods = []
     m = ev.modifiers()
-    if m & Qt.ControlModifier:
+    if m & Qt.KeyboardModifier.ControlModifier:
         mods.append("Control_L")
-    if m & Qt.AltModifier:
+    if m & Qt.KeyboardModifier.AltModifier:
         mods.append("Alt_L")
-    if m & Qt.ShiftModifier:
+    if m & Qt.KeyboardModifier.ShiftModifier:
         mods.append("Shift_L")
-    if m & Qt.MetaModifier:
+    if m & Qt.KeyboardModifier.MetaModifier:
         mods.append("Super_L")
     return mods + [base]
 
@@ -2947,7 +3035,7 @@ class ColorCircle(QPushButton):
         self.title = title
         self.color = QColor(color)
         self.setFixedSize(34, 34)
-        self.setCursor(Qt.PointingHandCursor)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clicked.connect(self.pick)
         self.paint_style()
 
@@ -2990,13 +3078,13 @@ class StairsPicker(QWidget):
         self.items = []                   # [(label, _Swatch)]
         self.idx = 0
         self.up, self.down = QToolButton(), QToolButton()
-        for b, arrow, tip in ((self.up, Qt.UpArrow, "Previous stairs"),
-                              (self.down, Qt.DownArrow, "Next stairs")):
+        for b, arrow, tip in ((self.up, Qt.ArrowType.UpArrow, "Previous stairs"),
+                              (self.down, Qt.ArrowType.DownArrow, "Next stairs")):
             b.setArrowType(arrow)
             b.setAutoRaise(True)
             b.setFixedSize(34, 18)
             b.setToolTip(tip)
-            b.setCursor(Qt.PointingHandCursor)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setAutoRepeat(True)
             b.setAutoRepeatDelay(350)
             b.setAutoRepeatInterval(120)
@@ -3069,7 +3157,7 @@ class TextureCircle(QPushButton):
         super().__init__()
         self.pm = pm
         self.setFixedSize(34, 34)
-        self.setCursor(Qt.PointingHandCursor)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Click to choose a picture for the globe")
 
     def set_pixmap(self, pm):
@@ -3078,8 +3166,8 @@ class TextureCircle(QPushButton):
 
     def paintEvent(self, _):
         qp = QPainter(self)
-        qp.setRenderHint(QPainter.Antialiasing)
-        qp.setRenderHint(QPainter.SmoothPixmapTransform)
+        qp.setRenderHint(QPainter.RenderHint.Antialiasing)
+        qp.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         rect = QRectF(2, 2, 30, 30)
         path = QPainterPath()
         path.addEllipse(rect)
@@ -3092,7 +3180,7 @@ class TextureCircle(QPushButton):
             qp.setPen(QPen(QColor("#777"), 2))
             qp.drawLine(QPointF(17, 11), QPointF(17, 23))
             qp.drawLine(QPointF(11, 17), QPointF(23, 17))
-        qp.setBrush(Qt.NoBrush)
+        qp.setBrush(Qt.BrushStyle.NoBrush)
         qp.setPen(QPen(QColor("#888"), 2))
         qp.drawEllipse(rect)
         qp.end()
@@ -3144,12 +3232,12 @@ class CropCanvas(QWidget):
 
     def paintEvent(self, _):
         qp = QPainter(self)
-        qp.setRenderHint(QPainter.Antialiasing)
-        qp.setRenderHint(QPainter.SmoothPixmapTransform)
+        qp.setRenderHint(QPainter.RenderHint.Antialiasing)
+        qp.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         qp.fillRect(self.rect(), QColor(38, 40, 46))
         if self.img is None:
             qp.setPen(QColor(170, 175, 185))
-            qp.drawText(self.rect(), Qt.AlignCenter, "Press \u201cLoad image\u201d to choose a picture")
+            qp.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Press \u201cLoad image\u201d to choose a picture")
             qp.end()
             return
         s, ox, oy = self._fit()
@@ -3157,7 +3245,7 @@ class CropCanvas(QWidget):
         if self._disp is None or self._disp_key != key:
             self._disp = QPixmap.fromImage(self.img).scaled(
                 int(self.img.width() * s), int(self.img.height() * s),
-                Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
             self._disp_key = key
         dr = QRectF(ox, oy, self.img.width() * s, self.img.height() * s)
         qp.drawPixmap(dr.topLeft(), self._disp)
@@ -3169,7 +3257,7 @@ class CropCanvas(QWidget):
         hole = QPainterPath()
         hole.addEllipse(circ)
         qp.fillPath(dim.subtracted(hole), QColor(0, 0, 0, 150))
-        qp.setBrush(Qt.NoBrush)
+        qp.setBrush(Qt.BrushStyle.NoBrush)
         qp.setPen(QPen(QColor(255, 255, 255), 2))
         qp.drawEllipse(circ)
         qp.setPen(QPen(QColor(0, 0, 0, 120), 1))
@@ -3194,21 +3282,21 @@ class CropCanvas(QWidget):
         return None
 
     def mousePressEvent(self, ev):
-        if self.img is None or ev.button() != Qt.LeftButton:
+        if self.img is None or ev.button() != Qt.MouseButton.LeftButton:
             return
-        self.drag = self._hit(ev.pos())
+        self.drag = self._hit(_pos(ev))
         if self.drag == "move":
-            ix, iy = self._to_img(ev.pos())
+            ix, iy = self._to_img(_pos(ev))
             self.grab_dx, self.grab_dy = self.cx - ix, self.cy - iy
 
     def mouseMoveEvent(self, ev):
         if self.img is None:
             return
         if self.drag is None:
-            h = self._hit(ev.pos())
-            self.setCursor({"resize": Qt.SizeFDiagCursor, "move": Qt.SizeAllCursor}.get(h, Qt.ArrowCursor))
+            h = self._hit(_pos(ev))
+            self.setCursor({"resize": Qt.CursorShape.SizeFDiagCursor, "move": Qt.CursorShape.SizeAllCursor}.get(h, Qt.CursorShape.ArrowCursor))
             return
-        ix, iy = self._to_img(ev.pos())
+        ix, iy = self._to_img(_pos(ev))
         if self.drag == "move":
             self.cx, self.cy = ix + self.grab_dx, iy + self.grab_dy
         else:
@@ -3233,16 +3321,16 @@ class CropCanvas(QWidget):
             ry = self.r / self.aspect
             part = self.img.copy(int(round(self.cx - self.r)), int(round(self.cy - ry)),
                                  int(round(2 * self.r)), int(round(2 * ry)))
-            return part.scaled(SPH_TEX_W, SPH_TEX_H, Qt.IgnoreAspectRatio,
-                               Qt.SmoothTransformation).convertToFormat(QImage.Format_ARGB32)
+            return part.scaled(SPH_TEX_W, SPH_TEX_H, Qt.AspectRatioMode.IgnoreAspectRatio,
+                               Qt.TransformationMode.SmoothTransformation).convertToFormat(QImage.Format.Format_ARGB32)
         side = int(round(2 * self.r))
         sq = self.img.copy(int(round(self.cx - self.r)), int(round(self.cy - self.r)), side, side)
-        sq = sq.scaled(TEX_SIZE, TEX_SIZE, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-        out = QImage(TEX_SIZE, TEX_SIZE, QImage.Format_ARGB32)
-        out.fill(Qt.transparent)
+        sq = sq.scaled(TEX_SIZE, TEX_SIZE, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        out = QImage(TEX_SIZE, TEX_SIZE, QImage.Format.Format_ARGB32)
+        out.fill(Qt.GlobalColor.transparent)
         qp = QPainter(out)
-        qp.setRenderHint(QPainter.Antialiasing)
-        qp.setRenderHint(QPainter.SmoothPixmapTransform)
+        qp.setRenderHint(QPainter.RenderHint.Antialiasing)
+        qp.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         clip = QPainterPath()
         clip.addEllipse(QRectF(0, 0, TEX_SIZE, TEX_SIZE))
         qp.setClipPath(clip)
@@ -3308,7 +3396,7 @@ class TextureDialog(QDialog):
         if img.isNull():
             QMessageBox.warning(self, "ClickersKey", "That file could not be opened as a picture.")
             return
-        self.canvas.set_image(img.convertToFormat(QImage.Format_ARGB32))
+        self.canvas.set_image(img.convertToFormat(QImage.Format.Format_ARGB32))
         self.lb_file.setText(os.path.basename(path))
         self.sync()
 
@@ -3342,8 +3430,8 @@ class GlobePreview(QWidget):
 
     def paintEvent(self, _):
         qp = QPainter(self)
-        qp.setRenderHint(QPainter.Antialiasing)
-        qp.setRenderHint(QPainter.SmoothPixmapTransform)
+        qp.setRenderHint(QPainter.RenderHint.Antialiasing)
+        qp.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         qp.fillRect(self.rect(), QColor(200, 204, 212))
         vs = view_size(self.style)
         k = self.width() / float(vs) * min(self.pct, 180) / 100.0 * 0.65 * (SIZE / 360.0)
@@ -3389,6 +3477,7 @@ class SettingsWindow(QWidget):
         tabs.currentChanged.connect(lambda _: self.update_preview())
         # far right of the tab row (under the window's close button): light / dark mode
         self.persist_ui = lambda dark: None
+        self.profiles_changed = lambda: None
         self.ui_dark = cfg.get("ui_dark")
         apply_ui_mode(self.ui_dark)
         self.btn_mode = QPushButton()
@@ -3396,9 +3485,9 @@ class SettingsWindow(QWidget):
         mf = self.btn_mode.font()
         mf.setPointSize(13)
         self.btn_mode.setFont(mf)
-        self.btn_mode.setCursor(Qt.PointingHandCursor)
+        self.btn_mode.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_mode.clicked.connect(self.toggle_ui_mode)
-        tabs.setCornerWidget(self.btn_mode, Qt.TopRightCorner)
+        tabs.setCornerWidget(self.btn_mode, Qt.Corner.TopRightCorner)
         self.refresh_mode_button()
 
         self.btn_save = QPushButton("Save && apply")
@@ -3424,7 +3513,10 @@ class SettingsWindow(QWidget):
     def fit_to_screen(self, tabs, main):
         """On a screen too small for the whole window (e.g. 1366x768) the tabs scroll instead,
         so that Save && apply and Close to tray stay in view. A big screen is left as it was."""
-        from PyQt5.QtWidgets import QFrame, QScrollArea
+        if PYQT == 6:
+            from PyQt6.QtWidgets import QFrame, QScrollArea
+        else:
+            from PyQt5.QtWidgets import QFrame, QScrollArea
         scr = QApplication.primaryScreen()
         if scr is None:
             return
@@ -3436,7 +3528,7 @@ class SettingsWindow(QWidget):
         main.removeWidget(tabs)
         sa = QScrollArea()
         sa.setWidgetResizable(True)
-        sa.setFrameShape(QFrame.NoFrame)
+        sa.setFrameShape(QFrame.Shape.NoFrame)
         sa.setWidget(tabs)
         main.insertWidget(0, sa, 1)
         self.resize(min(need.width(), max_w), min(need.height(), max_h))
@@ -3444,10 +3536,18 @@ class SettingsWindow(QWidget):
     def is_dark_now(self):
         if self.ui_dark is not None:
             return bool(self.ui_dark)
-        from PyQt5.QtGui import QPalette
-        return QApplication.palette().color(QPalette.Window).lightness() < 128
+        if PYQT == 6:
+            from PyQt6.QtGui import QPalette
+        else:
+            from PyQt5.QtGui import QPalette
+        return QApplication.palette().color(QPalette.ColorRole.Window).lightness() < 128
 
     def refresh_mode_button(self):
+        if kvantum_active():
+            self.btn_mode.setEnabled(False)
+            self.btn_mode.setText("\U0001F3A8")
+            self.btn_mode.setToolTip("Colours come from your Kvantum theme")
+            return
         dark = self.is_dark_now()
         self.btn_mode.setText("\U0001F319" if dark else "\u2600\ufe0f")
         self.btn_mode.setToolTip("Dark mode (click for light mode)" if dark
@@ -3466,7 +3566,7 @@ class SettingsWindow(QWidget):
     def build_slots_tab(self):
         w = QWidget()
         self.list = QListWidget()
-        self.list.setSelectionMode(QListWidget.ExtendedSelection)   # Shift / Ctrl + click, Ctrl+A
+        self.list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)   # Shift / Ctrl + click, Ctrl+A
         self.list.currentRowChanged.connect(self.load_row)
         self.btn_assign = QPushButton("Assign")
         self.btn_assign.setToolTip("Put the action selected in the Actions box into the selected slot.\n"
@@ -3503,7 +3603,7 @@ class SettingsWindow(QWidget):
         shint.setWordWrap(True)
         # Actions box (top half): the loaded profile's actions, with the profile buttons on its right
         self.act_list = QListWidget()
-        self.act_list.setSelectionMode(QListWidget.ExtendedSelection)   # Shift / Ctrl + click, Ctrl+A
+        self.act_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)   # Shift / Ctrl + click, Ctrl+A
         self.lb_profile = QLabel()
         self.btn_psave = QPushButton("Save profile\nor slots")
         self.btn_pload = QPushButton("Load profile")
@@ -3519,12 +3619,12 @@ class SettingsWindow(QWidget):
         w_small = max(b.sizeHint().width() for b in (self.btn_pload, self.btn_pdel, self.btn_adel))
         for b in (self.btn_psave, self.btn_pload, self.btn_pdel, self.btn_adel):
             b.setFixedWidth(w_small)        # same width for all four; Save is two lines, so it is taller
-            pbtns.addWidget(b, 0, Qt.AlignLeft)
+            pbtns.addWidget(b, 0, Qt.AlignmentFlag.AlignLeft)
         pbtns.addStretch(1)
         alist = QVBoxLayout()
         alist.addWidget(self.lb_profile)
         alist.addWidget(self.act_list, 1)
-        self.act_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.act_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.act_list.customContextMenuRequested.connect(self.act_menu)
         abox = QGroupBox("Actions")
         al = QHBoxLayout(abox)
@@ -3605,8 +3705,8 @@ class SettingsWindow(QWidget):
         self.sp_page_b = QSpinBox()
         self.sp_page_b.setPrefix("Preview page ")
         self.sp_page_b.setRange(1, 1)
-        right.addWidget(self.preview_b, 0, Qt.AlignHCenter)
-        right.addWidget(self.sp_page_b, 0, Qt.AlignHCenter)
+        right.addWidget(self.preview_b, 0, Qt.AlignmentFlag.AlignHCenter)
+        right.addWidget(self.sp_page_b, 0, Qt.AlignmentFlag.AlignHCenter)
         right.addStretch(1)                             # equal space above and below the preview
 
         main = QHBoxLayout(w)
@@ -3616,8 +3716,11 @@ class SettingsWindow(QWidget):
 
     def caption_block(self, cap, row):
         """A caption with its slider right under it, like Globe Transparency."""
-        from PyQt5.QtWidgets import QSizePolicy
-        cap.setSizePolicy(cap.sizePolicy().horizontalPolicy(), QSizePolicy.Fixed)
+        if PYQT == 6:
+            from PyQt6.QtWidgets import QSizePolicy
+        else:
+            from PyQt5.QtWidgets import QSizePolicy
+        cap.setSizePolicy(cap.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Fixed)
         blk = QVBoxLayout()
         blk.setSpacing(2)        # a little air, as under Globe Transparency
         blk.setContentsMargins(0, 0, 0, 0)
@@ -3627,7 +3730,7 @@ class SettingsWindow(QWidget):
 
     def make_transp(self, value, tip, width=110):
         """A 0-100 % transparency slider with its % label; returns (slider, row layout)."""
-        sl = QSlider(Qt.Horizontal)
+        sl = QSlider(Qt.Orientation.Horizontal)
         sl.setRange(0, 100)
         sl.setValue(int(value))
         sl.setFixedWidth(width)
@@ -3675,7 +3778,7 @@ class SettingsWindow(QWidget):
         sv = QVBoxLayout(self.stairs_box)
         self.stairs_picker = StairsPicker()          # one fixed-size block: arrows / wheel
         self.stairs_picker.changed.connect(self.update_preview)
-        sv.addWidget(self.stairs_picker, 0, Qt.AlignHCenter)
+        sv.addWidget(self.stairs_picker, 0, Qt.AlignmentFlag.AlignHCenter)
         cap2 = QLabel("Stair transparency")
         small_label(cap2)
         self.sl_stairs_t, row2 = self.make_transp(cfg.get("stairs_transparency", 0),
@@ -3698,7 +3801,7 @@ class SettingsWindow(QWidget):
         self.tex_dirty = False
         self.c_tex = TextureCircle(self.tex_pixmap)
         self.c_tex.clicked.connect(self.pick_texture)
-        self.sl_transp = QSlider(Qt.Horizontal)
+        self.sl_transp = QSlider(Qt.Orientation.Horizontal)
         self.sl_transp.setRange(0, 100)
         self.sl_transp.setValue(int(cfg.get("globe_transparency", 0)))
         self.sl_transp.setFixedWidth(110)
@@ -3726,8 +3829,8 @@ class SettingsWindow(QWidget):
         grow2.addWidget(gbox)
         grow2.addWidget(tbox2, 1)
 
-        self.sl_mouse = QSlider(Qt.Horizontal)
-        self.sl_touch = QSlider(Qt.Horizontal)
+        self.sl_mouse = QSlider(Qt.Orientation.Horizontal)
+        self.sl_touch = QSlider(Qt.Orientation.Horizontal)
         self.lb_mouse = QLabel()
         self.lb_touch = QLabel()
         for sl, val, lb, kind in ((self.sl_mouse, cfg["size_mouse"], self.lb_mouse, "mouse"),
@@ -3737,8 +3840,8 @@ class SettingsWindow(QWidget):
             lb.setMinimumWidth(48)
             lb.setText("%d%%" % val)
             sl.valueChanged.connect(lambda v, lb=lb, kind=kind: self.size_moved(kind, v, lb))
-        self.sl_in_mouse = QSlider(Qt.Horizontal)
-        self.sl_in_touch = QSlider(Qt.Horizontal)
+        self.sl_in_mouse = QSlider(Qt.Orientation.Horizontal)
+        self.sl_in_touch = QSlider(Qt.Orientation.Horizontal)
         self.lb_in_mouse = QLabel()
         self.lb_in_touch = QLabel()
         for sl, val, lb, kind in ((self.sl_in_mouse, cfg["inner_mouse"], self.lb_in_mouse, "mouse"),
@@ -3890,7 +3993,7 @@ class SettingsWindow(QWidget):
         left.addWidget(zbox)
         self.c_sphere = ColorCircle(cfg.get("sphere_color", "#080a12"), "Sphere colour")
         self.c_sphere.changed.connect(self.update_preview)
-        self.sl_gap = MarkedSlider(Qt.Horizontal)
+        self.sl_gap = MarkedSlider(Qt.Orientation.Horizontal)
         self.sl_gap.setRange(SPHERE_GAP_MIN, SPHERE_GAP_MAX)
         self.sl_gap.setValue(int(cfg.get("sphere_gap", SPHERE_GAP_DEFAULT)))
         self.sl_gap.marks = [SPHERE_GAP_MIN, SPHERE_GAP_DEFAULT, SPHERE_GAP_MAX]   # near, default, far
@@ -3922,8 +4025,8 @@ class SettingsWindow(QWidget):
         srow3.addWidget(lb_stex)
         srow3.addStretch(1)
         drow = QHBoxLayout()
-        lb_near = QLabel("Distance:  near")
-        lb_far = QLabel("far")
+        lb_near = QLabel("Distance:  Near")
+        lb_far = QLabel("Far")
         drow.addWidget(lb_near)
         drow.addWidget(self.sl_gap, 1)
         drow.addWidget(lb_far)
@@ -4018,8 +4121,8 @@ class SettingsWindow(QWidget):
         self.sp_page.valueChanged.connect(self.mirror_page)
         self.sp_page_b.valueChanged.connect(lambda v: self.sp_page.setValue(v))
         right = QVBoxLayout()
-        right.addWidget(self.preview, 0, Qt.AlignHCenter)
-        right.addWidget(self.sp_page, 0, Qt.AlignHCenter)
+        right.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignHCenter)
+        right.addWidget(self.sp_page, 0, Qt.AlignmentFlag.AlignHCenter)
         right.addWidget(obox)
         right.addWidget(tbox)                 # Timing sits under Turn on / off
         self.btn_import = QPushButton("Import settings")
@@ -4189,13 +4292,13 @@ class SettingsWindow(QWidget):
         if self.tex_pixmap is not None:
             import base64
             buf = QBuffer()
-            buf.open(QIODevice.WriteOnly)
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
             self.tex_pixmap.save(buf, "PNG")
             d["texture_png"] = base64.b64encode(bytes(buf.data())).decode("ascii")
         if self.stex_pixmap is not None:
             import base64
             buf2 = QBuffer()
-            buf2.open(QIODevice.WriteOnly)
+            buf2.open(QIODevice.OpenModeFlag.WriteOnly)
             self.stex_pixmap.save(buf2, "PNG")
             d["sphere_texture_png"] = base64.b64encode(bytes(buf2.data())).decode("ascii")
         return d
@@ -4268,7 +4371,7 @@ class SettingsWindow(QWidget):
         else:
             existing = None
         dlg = TextureDialog(self, existing)
-        if dlg.exec_() != QDialog.Accepted:
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         if dlg.removed:
             self.tex_image, self.tex_pixmap = None, None
@@ -4287,7 +4390,7 @@ class SettingsWindow(QWidget):
         else:
             existing = None
         dlg = TextureDialog(self, existing, "Sphere texture", SPH_ASPECT)
-        if dlg.exec_() != QDialog.Accepted:
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         if dlg.removed:
             self.stex_image, self.stex_pixmap = None, None
@@ -4636,7 +4739,7 @@ class SettingsWindow(QWidget):
             return                                   # profile actions are removed via profiles
         m = QMenu(self)
         a = m.addAction("Remove this action")
-        if m.exec_(self.act_list.mapToGlobal(pos)) == a:
+        if m.exec(self.act_list.mapToGlobal(pos)) == a:
             del self.recorded[r - len(self.pool)]
             self.refresh_pool(select=r)
             self.persist()
@@ -4745,7 +4848,7 @@ class SettingsWindow(QWidget):
                     "Replace %d slot%s (%s) that hold something you typed?\n\nTheir titles and "
                     "commands will be lost. Use \"Add to Actions\" first to keep them." %
                     (len(lost), "" if len(lost) == 1 else "s", ", ".join(str(n) for n in lost)))
-                if ask != QMessageBox.Yes:
+                if ask != QMessageBox.StandardButton.Yes:
                     return
             self.push_undo()
             for row, a in pairs:
@@ -4788,7 +4891,7 @@ class SettingsWindow(QWidget):
                     "Replace slot %d (%s) with \"%s\"?\n\nThe title and command in this slot "
                     "will be lost. Use \"Add to Actions\" first to keep them." %
                     (row + 1, name, allacts[r]["label"].strip() or auto_label(allacts[r])))
-                if ask != QMessageBox.Yes:
+                if ask != QMessageBox.StandardButton.Yes:
                     return
             self.push_undo()
             self.items[row] = new                   # fills the selected slot
@@ -4807,7 +4910,7 @@ class SettingsWindow(QWidget):
             QMessageBox.information(self, "ClickersKey", "There are no slots in use to save.")
             return
         dlg = ProfileDialog(self, "save", self.profile_name)
-        if dlg.exec_() != QDialog.Accepted or not dlg.name:
+        if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.name:
             return
         if dlg.file_path:             # "Save to file": a copy anywhere; the saved profiles stay as they are
             try:
@@ -4822,10 +4925,11 @@ class SettingsWindow(QWidget):
             return
         self.profile_name, self.pool = dlg.name, used
         self.refresh_pool()
+        self.profiles_changed()
 
     def profile_load(self):
         dlg = ProfileDialog(self, "load", self.profile_name)
-        if dlg.exec_() != QDialog.Accepted:
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         if dlg.file_path:
             name = import_profile_file(dlg.file_path)
@@ -4841,16 +4945,18 @@ class SettingsWindow(QWidget):
             return
         self.profile_name, self.pool = dlg.name, acts
         self.refresh_pool()
+        self.profiles_changed()
 
     def profile_delete(self):
         dlg = ProfileDialog(self, "delete", self.profile_name)
-        if dlg.exec_() != QDialog.Accepted or not dlg.name or dlg.name == DEFAULT_PROFILE:
+        if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.name or dlg.name == DEFAULT_PROFILE:
             return
         delete_profile(dlg.name)
         if dlg.name == self.profile_name:           # the loaded one is gone: back to Default
             self.profile_name = DEFAULT_PROFILE
             self.pool = load_profile(DEFAULT_PROFILE)
             self.refresh_pool()
+        self.profiles_changed()
 
     def add_item(self):
         self.push_undo()
@@ -5005,7 +5111,7 @@ class SettingsWindow(QWidget):
         if QMessageBox.question(
                 self, "ClickersKey",
                 "Put every setting on this tab (looks, themes, sizes, timing, shortcut keys) "
-                "back to its default?\n\nYour slots and actions are kept.") != QMessageBox.Yes:
+                "back to its default?\n\nYour slots and actions are kept.") != QMessageBox.StandardButton.Yes:
             return
         cur = self.collect_cfg()
         if cur is None:
@@ -5023,7 +5129,7 @@ class SettingsWindow(QWidget):
     def show_about(self):
         box = QMessageBox(self)
         box.setWindowTitle("About ClickersKey")
-        box.setTextFormat(Qt.RichText)
+        box.setTextFormat(Qt.TextFormat.RichText)
         box.setText(
             "<b>ClickersKey</b> %s<br>"
             "<i>Hold right-click, flick, release.</i><br><br>"
@@ -5046,11 +5152,12 @@ class SettingsWindow(QWidget):
             "License: GNU General Public License v3 or later (GPL-3.0-or-later).<br>"
             "<small>This program comes with ABSOLUTELY NO WARRANTY. It is free software: "
             "you may redistribute and modify it under the terms of the GPL.</small>" % APP_VERSION)
-        donate_btn = box.addButton("Donate", QMessageBox.ActionRole)     # left of License
-        lic_btn = box.addButton("License...", QMessageBox.ActionRole)
-        box.addButton(QMessageBox.Ok)
-        box.setDefaultButton(box.button(QMessageBox.Ok))
-        box.exec_()
+        donate_btn = box.addButton("Donate", QMessageBox.ButtonRole.ActionRole)     # left of License
+        lic_btn = box.addButton("License...", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Ok)
+        box.setDefaultButton(box.button(QMessageBox.StandardButton.Ok))
+        box.setEscapeButton(box.button(QMessageBox.StandardButton.Ok))   # enables the X and Esc
+        box.exec()
         if box.clickedButton() is donate_btn:
             self.open_donate_page()
         elif box.clickedButton() is lic_btn:
@@ -5058,8 +5165,14 @@ class SettingsWindow(QWidget):
 
     def open_donate_page(self):
         url = "https://jackibrahim.itch.io/clickers-key"
-        from PyQt5.QtCore import QUrl
-        from PyQt5.QtGui import QDesktopServices
+        if PYQT == 6:
+            from PyQt6.QtCore import QUrl
+        else:
+            from PyQt5.QtCore import QUrl
+        if PYQT == 6:
+            from PyQt6.QtGui import QDesktopServices
+        else:
+            from PyQt5.QtGui import QDesktopServices
         if not QDesktopServices.openUrl(QUrl(url)):
             import webbrowser
             webbrowser.open(url)
@@ -5097,7 +5210,7 @@ class SettingsWindow(QWidget):
             "You should have received a copy of the GNU General Public License "
             "along with this program. If not, see https://www.gnu.org/licenses/.\n\n"
             "Third-party components (installed separately, not bundled):\n"
-            "  - PyQt5 - GNU GPL v3 (Riverbank Computing)\n"
+            "  - PyQt6 / PyQt5 - GNU GPL v3 (Riverbank Computing)\n"
             "  - python-xlib - GNU LGPL v2.1 or later\n"
             "  - PyGObject (python3-gi) - GNU LGPL v2.1 or later\n"
             "  - AT-SPI (at-spi2-core) - GNU LGPL v2 or later\n\n"
@@ -5111,7 +5224,7 @@ class SettingsWindow(QWidget):
         row.addStretch(1)
         row.addWidget(btn)
         lay.addLayout(row)
-        dlg.exec_()
+        dlg.exec()
 
     def export_settings(self):
         cfg = self.collect_cfg()
@@ -5147,7 +5260,7 @@ class SettingsWindow(QWidget):
             QMessageBox.warning(self, "ClickersKey", "That file is not a ClickersKey settings file.")
             return
         if QMessageBox.question(self, "ClickersKey",
-                                "Replace all current settings with the ones in this file?") != QMessageBox.Yes:
+                                "Replace all current settings with the ones in this file?") != QMessageBox.StandardButton.Yes:
             return
         self.on_import(data)
 
@@ -5168,14 +5281,14 @@ SERVER_NAME = "clickerskey-single-instance"
 def draw_icon(size, on=True):
     """The globe drawn for the tray - the same picture is the app icon."""
     pm = QPixmap(size, size)
-    pm.fill(Qt.transparent)
+    pm.fill(Qt.GlobalColor.transparent)
     qp = QPainter(pm)
-    qp.setRenderHint(QPainter.Antialiasing)
+    qp.setRenderHint(QPainter.RenderHint.Antialiasing)
     qp.scale(size / 64.0, size / 64.0)
     qp.setPen(QPen(QColor(255, 255, 255, 200 if on else 90), 2))
     qp.setBrush(QColor(30, 34, 46) if on else QColor(90, 90, 96))
     qp.drawEllipse(QPointF(32, 32), 28, 28)
-    qp.setPen(Qt.NoPen)
+    qp.setPen(Qt.PenStyle.NoPen)
     for i in range(6):
         col = QColor.fromHsv(int(360 * i / 6), 190, 235) if on else QColor(150, 150, 156)
         qp.setBrush(col)
@@ -5430,7 +5543,7 @@ class RecordDialog(QDialog):
     def __init__(self, result):
         super().__init__()
         self.setWindowTitle("Record action")
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self.spec = result["click"]
         self.launch = result["launch"]
         lay = QVBoxLayout(self)
@@ -5504,11 +5617,11 @@ class Toast(QWidget):
     """A small message at the top of the screen: 'ClickersKey ON / OFF'."""
     def __init__(self):
         super().__init__()
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
-                            Qt.X11BypassWindowManagerHint | Qt.WindowTransparentForInput |
-                            Qt.WindowDoesNotAcceptFocus)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool |
+                            Qt.WindowType.X11BypassWindowManagerHint | Qt.WindowType.WindowTransparentForInput |
+                            Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.label = QLabel(self)
         self.label.setStyleSheet("background: rgba(20,22,30,225); color: white; "
                                  "padding: 10px 20px; border-radius: 12px; "
@@ -5563,8 +5676,15 @@ class App(QObject):
         act_restart.triggered.connect(self.restart)
         act_quit = QAction("Quit", self.menu)
         act_quit.triggered.connect(self.quit)
-        for a in (self.act_toggle, self.act_record, act_settings, act_restart, act_quit):
+        self.profile_menu = QMenu("Profile", self.menu)
+        self.picked_profile = self.cfg.get("profile", DEFAULT_PROFILE)
+        self.menu.addAction(self.act_toggle)
+        self.menu.addMenu(self.profile_menu)
+        for a in (self.act_record, act_settings, act_restart, act_quit):
             self.menu.addAction(a)
+        self.menu.aboutToShow.connect(self.fill_profiles)
+        self.win.profiles_changed = self.fill_profiles
+        self.fill_profiles()
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self.on_tray)
         self.tray.show()
@@ -5586,6 +5706,64 @@ class App(QObject):
             self._tray_timer.stop()
             self.tray.hide()
             self.tray.show()
+
+    @staticmethod
+    def used_slots(actions):
+        """Slots in use, in one common form, so two slot lists can be compared."""
+        out = [clean_action(a) for a in actions]
+        return [a for a in out if a.get("keys") or a.get("cmd") or a.get("click")
+                or a.get("clip") or a.get("label")]
+
+    def slot_profile(self):
+        """The profile whose functions are in the slots now, or None."""
+        now = self.used_slots(self.cfg.get("actions", []))
+        names = list_profiles()
+        names.sort(key=lambda n: n != self.picked_profile)      # the picked one wins a tie
+        for n in names:
+            acts = load_profile(n)
+            if acts is not None and self.used_slots(acts) == now:
+                return n
+        return None
+
+    def fill_profiles(self):
+        current = self.slot_profile()
+        self.profile_menu.clear()
+        for name in list_profiles():
+            a = QAction(name.replace("&", "&&"), self.profile_menu)   # full name, never shortened
+            a.setCheckable(True)
+            a.setChecked(name == current)
+            a.triggered.connect(lambda _=False, n=name: self.pick_profile(n))
+            self.profile_menu.addAction(a)
+
+    def pick_profile(self, name):
+        """Replaces every slot with the functions of the chosen profile."""
+        acts = load_profile(name)
+        if acts is None:
+            self.toast.show_text("That profile could not be read")
+            return
+        if self.slot_profile() is None and self.used_slots(self.cfg.get("actions", [])):
+            # the slots are not saved in any profile: keep them before they are replaced
+            keep, k = "Unsaved slots", 2
+            while keep in list_profiles():
+                keep, k = "Unsaved slots %d" % k, k + 1
+            try:
+                save_profile(keep, self.used_slots(self.cfg["actions"]))
+            except OSError:
+                self.toast.show_text("Could not keep the current slots, nothing changed", 3000)
+                return
+        self.picked_profile = name
+        cfg = json.loads(json.dumps(self.cfg))
+        cfg["actions"] = [dict(a) for a in acts]
+        cfg["profile"] = name
+        self.save_cfg(cfg)
+        w = self.win
+        w.push_undo()
+        w.items = [dict(a) for a in acts]
+        w.profile_name, w.pool = name, [dict(a) for a in acts]
+        w.refresh_pool()
+        w.refresh_list(select=0)
+        self.toast.show_text("Profile: " + name)
+        QTimer.singleShot(0, self.fill_profiles)    # not while its own menu item is firing
 
     def persist_ui(self, dark):
         self.cfg["ui_dark"] = dark
@@ -5631,13 +5809,13 @@ class App(QObject):
     def on_recorded(self, result):
         self.end_recorder()
         dlg = RecordDialog(result)
-        if dlg.exec_() == QDialog.Accepted:
+        if dlg.exec() == QDialog.DialogCode.Accepted:
             self.win.add_recorded(dlg.action())
             self.show_settings()
             self.toast.show_text("Added to Actions")
 
     def on_tray(self, reason):
-        if reason == QSystemTrayIcon.Trigger:        # single left click
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:        # single left click
             self.menu.popup(QCursor.pos())
 
     def on_other_instance(self):
@@ -5715,6 +5893,7 @@ class App(QObject):
         if changed:
             self.stop_watcher()
             self.start_watcher()
+        QTimer.singleShot(0, self.fill_profiles)
 
     @pyqtSlot()
     def toggle(self):
@@ -5747,6 +5926,7 @@ class App(QObject):
         self.win.persist = self.persist_recorded
         self.win.persist_ui = self.persist_ui
         self.win.on_import = self.import_settings
+        self.win.profiles_changed = self.fill_profiles
         old.hide()
         old.deleteLater()
         self.show_settings()
@@ -5765,8 +5945,17 @@ class App(QObject):
 
 
 def main():
+    # keep Qt5's pixel mapping: the globe shares screen coordinates with Xlib
+    os.environ["QT_ENABLE_HIGHDPI_SCALING"] = "0"
+    # a scale factor set by the desktop moved the globe away from the pointer (more so towards
+    # the bottom right). Hidden while Qt starts, then given back for the programs we launch.
+    scaling = {k: os.environ.pop(k) for k in ("QT_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS",
+                                              "QT_AUTO_SCREEN_SCALE_FACTOR", "QT_USE_PHYSICAL_DPI")
+               if k in os.environ}
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     app = QApplication(sys.argv)
+    os.environ.update(scaling)
+    use_kvantum(app)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("ClickersKey")
     if "--make-icons" in sys.argv:
@@ -5782,7 +5971,7 @@ def main():
         probe.write(b"show")
         probe.flush()
         probe.disconnectFromServer()
-        if probe.state() != QLocalSocket.UnconnectedState:
+        if probe.state() != QLocalSocket.LocalSocketState.UnconnectedState:
             probe.waitForDisconnected(300)
         return 0
     QLocalServer.removeServer(SERVER_NAME)
@@ -5791,7 +5980,7 @@ def main():
 
     hidden = "--hidden" in sys.argv[1:]
     keep = App(hidden, server)  # noqa: F841 (kept alive)
-    return app.exec_()
+    return app.exec()
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")"
 
 NAME=clickerskey
-VER=0.43.3
+VER=0.45.1
 PKG=${NAME}_${VER}_all
 rm -rf "$PKG" "$PKG.deb"
 
@@ -48,6 +48,10 @@ QT_QPA_PLATFORM=offscreen python3 clickerskey.py --make-icons "$PKG/usr/share/ic
 cat > "$PKG/usr/bin/$NAME" << 'LAUNCH'
 #!/bin/sh
 export QT_QPA_PLATFORM=xcb
+# GTK colours, unless the user uses Kvantum or has chosen another Qt platform theme
+if [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/Kvantum/kvantum.kvconfig" ]; then
+    export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-gtk3}"
+fi
 exec python3 /usr/share/clickerskey/clickerskey.py "$@"
 LAUNCH
 chmod 755 "$PKG/usr/bin/$NAME"
@@ -80,7 +84,8 @@ Version: $VER
 Section: utils
 Priority: optional
 Architecture: all
-Depends: python3, python3-pyqt5, python3-xlib, python3-gi, gir1.2-atspi-2.0, at-spi2-core
+Depends: python3, python3-pyqt6 | python3-pyqt5, qt6-gtk-platformtheme | qt5-gtk-platformtheme, libxcb-cursor0, python3-xlib, python3-gi, gir1.2-atspi-2.0, at-spi2-core
+Recommends: qt6-style-kvantum | qt5-style-kvantum
 Maintainer: Ibrahim
 Description: ClickersKey - globe-style mouse key launcher
  Hold the right mouse button, flick toward a key on a small globe,

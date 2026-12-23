@@ -92,7 +92,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.43.3"
+APP_VERSION = "0.44.0"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -2881,6 +2881,7 @@ class SettingsWindow(QWidget):
         tabs.currentChanged.connect(lambda _: self.update_preview())
         # far right of the tab row (under the window's close button): light / dark mode
         self.persist_ui = lambda dark: None
+        self.profiles_changed = lambda: None
         self.ui_dark = cfg.get("ui_dark")
         apply_ui_mode(self.ui_dark)
         self.btn_mode = QPushButton()
@@ -3414,8 +3415,8 @@ class SettingsWindow(QWidget):
         srow3.addWidget(lb_stex)
         srow3.addStretch(1)
         drow = QHBoxLayout()
-        lb_near = QLabel("Distance:  near")
-        lb_far = QLabel("far")
+        lb_near = QLabel("Distance:  Near")
+        lb_far = QLabel("Far")
         drow.addWidget(lb_near)
         drow.addWidget(self.sl_gap, 1)
         drow.addWidget(lb_far)
@@ -4313,6 +4314,7 @@ class SettingsWindow(QWidget):
             return
         self.profile_name, self.pool = dlg.name, used
         self.refresh_pool()
+        self.profiles_changed()
 
     def profile_load(self):
         dlg = ProfileDialog(self, "load", self.profile_name)
@@ -4332,6 +4334,7 @@ class SettingsWindow(QWidget):
             return
         self.profile_name, self.pool = dlg.name, acts
         self.refresh_pool()
+        self.profiles_changed()
 
     def profile_delete(self):
         dlg = ProfileDialog(self, "delete", self.profile_name)
@@ -4342,6 +4345,7 @@ class SettingsWindow(QWidget):
             self.profile_name = DEFAULT_PROFILE
             self.pool = load_profile(DEFAULT_PROFILE)
             self.refresh_pool()
+        self.profiles_changed()
 
     def add_item(self):
         self.push_undo()
@@ -4542,6 +4546,7 @@ class SettingsWindow(QWidget):
         lic_btn = box.addButton("License...", QMessageBox.ActionRole)
         box.addButton(QMessageBox.Ok)
         box.setDefaultButton(box.button(QMessageBox.Ok))
+        box.setEscapeButton(box.button(QMessageBox.Ok))   # enables the X and Esc
         box.exec_()
         if box.clickedButton() is donate_btn:
             self.open_donate_page()
@@ -5027,8 +5032,15 @@ class App(QObject):
         act_restart.triggered.connect(self.restart)
         act_quit = QAction("Quit", self.menu)
         act_quit.triggered.connect(self.quit)
-        for a in (self.act_toggle, self.act_record, act_settings, self.act_auto, act_restart, act_quit):
+        self.profile_menu = QMenu("Profile", self.menu)
+        self.picked_profile = self.cfg.get("profile", DEFAULT_PROFILE)
+        self.menu.addAction(self.act_toggle)
+        self.menu.addMenu(self.profile_menu)
+        for a in (self.act_record, act_settings, self.act_auto, act_restart, act_quit):
             self.menu.addAction(a)
+        self.menu.aboutToShow.connect(self.fill_profiles)
+        self.win.profiles_changed = self.fill_profiles
+        self.fill_profiles()
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self.on_tray)
         self.tray.show()
@@ -5050,6 +5062,64 @@ class App(QObject):
             self._tray_timer.stop()
             self.tray.hide()
             self.tray.show()
+
+    @staticmethod
+    def used_slots(actions):
+        """Slots in use, in one common form, so two slot lists can be compared."""
+        out = [clean_action(a) for a in actions]
+        return [a for a in out if a.get("keys") or a.get("cmd") or a.get("click")
+                or a.get("clip") or a.get("label")]
+
+    def slot_profile(self):
+        """The profile whose functions are in the slots now, or None."""
+        now = self.used_slots(self.cfg.get("actions", []))
+        names = list_profiles()
+        names.sort(key=lambda n: n != self.picked_profile)      # the picked one wins a tie
+        for n in names:
+            acts = load_profile(n)
+            if acts is not None and self.used_slots(acts) == now:
+                return n
+        return None
+
+    def fill_profiles(self):
+        current = self.slot_profile()
+        self.profile_menu.clear()
+        for name in list_profiles():
+            a = QAction(name.replace("&", "&&"), self.profile_menu)   # full name, never shortened
+            a.setCheckable(True)
+            a.setChecked(name == current)
+            a.triggered.connect(lambda _=False, n=name: self.pick_profile(n))
+            self.profile_menu.addAction(a)
+
+    def pick_profile(self, name):
+        """Replaces every slot with the functions of the chosen profile."""
+        acts = load_profile(name)
+        if acts is None:
+            self.toast.show_text("That profile could not be read")
+            return
+        if self.slot_profile() is None and self.used_slots(self.cfg.get("actions", [])):
+            # the slots are not saved in any profile: keep them before they are replaced
+            keep, k = "Unsaved slots", 2
+            while keep in list_profiles():
+                keep, k = "Unsaved slots %d" % k, k + 1
+            try:
+                save_profile(keep, self.used_slots(self.cfg["actions"]))
+            except OSError:
+                self.toast.show_text("Could not keep the current slots, nothing changed", 3000)
+                return
+        self.picked_profile = name
+        cfg = json.loads(json.dumps(self.cfg))
+        cfg["actions"] = [dict(a) for a in acts]
+        cfg["profile"] = name
+        self.save_cfg(cfg)
+        w = self.win
+        w.push_undo()
+        w.items = [dict(a) for a in acts]
+        w.profile_name, w.pool = name, [dict(a) for a in acts]
+        w.refresh_pool()
+        w.refresh_list(select=0)
+        self.toast.show_text("Profile: " + name)
+        QTimer.singleShot(0, self.fill_profiles)    # not while its own menu item is firing
 
     def persist_ui(self, dark):
         self.cfg["ui_dark"] = dark
@@ -5185,6 +5255,7 @@ class App(QObject):
         if changed:
             self.stop_watcher()
             self.start_watcher()
+        QTimer.singleShot(0, self.fill_profiles)
 
     @pyqtSlot()
     def toggle(self):
@@ -5217,6 +5288,7 @@ class App(QObject):
         self.win.persist = self.persist_recorded
         self.win.persist_ui = self.persist_ui
         self.win.on_import = self.import_settings
+        self.win.profiles_changed = self.fill_profiles
         old.hide()
         old.deleteLater()
         self.show_settings()
