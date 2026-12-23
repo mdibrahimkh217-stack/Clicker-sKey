@@ -1,13 +1,35 @@
-# Clicker's Key
+<h1 align="center">🖱️ Clicker's Key</h1>
 
-**Hold right-click, flick, release.** Your few most-used keys, one flick away from the mouse.
+<p align="center"><b>A tiny mouse-driven key launcher: hold right-click, flick, release, and your<br>most-used keys fire without your hand leaving the mouse.</b></p>
+
+<p align="center">
+  <a href="https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases/latest"><img alt="version" src="https://img.shields.io/github/v/release/mdibrahimkh217-stack/Clicker-sKey?label=version"></a>
+  <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-lightgrey">
+  <img alt="display server" src="https://img.shields.io/badge/Linux-X11-brightgreen">
+  <img alt="GUI" src="https://img.shields.io/badge/GUI-PyQt6%20%2F%20PyQt5-blue">
+  <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0--or--later-orange">
+</p>
+
+---
+
+## 📸 Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/screenshots/globe.png" alt="The globe with its label spheres"><br><b>The globe</b> · flick and release</td>
+    <td align="center" width="33%"><img src="docs/screenshots/slots.png" alt="Slots tab"><br><b>Slots</b> · keys, commands and profiles</td>
+    <td align="center" width="33%"><img src="docs/screenshots/customization.png" alt="Customization tab"><br><b>Customization</b> · themes, size and activation</td>
+  </tr>
+</table>
+
+---
 
 Clicker's Key is a small mouse-driven key launcher. Hold the right mouse button and a globe
 appears under the cursor. Flick toward a slot and release to fire it. Release in the middle
 to cancel. It is not a keyboard replacement: it keeps the handful of keys you reach for all
 day (F11, Esc, Enter, Alt+Tab...) under your hand, and leaves the rest to the real keyboard.
 
-## Features
+## ✨ Features
 
 - **One gesture:** hold, flick, release. The directions never move, so your hand learns them.
 - **Keys, shortcuts and commands:** record a key stroke, run your own command, or use a recorded click.
@@ -19,30 +41,37 @@ day (F11, Esc, Enter, Alt+Tab...) under your hand, and leaves the rest to the re
 - **Stays on screen:** keep the globe on your screen without its spheres; hover it and they appear, drag it anywhere.
 - **Sphere texture, Spotlight and solid spheres:** put your own picture on the label spheres, or switch the soft glow off.
 - **Globe size from 30 %:** tiny globe, spheres stay readable.
+- **Profiles from the tray:** switch every slot at once from the Profile menu (in the source now, coming in the next release).
 - Lives in the system tray; starts quietly at login without opening any window.
 
-## Platforms
+## 💻 Platforms
 
-- **Linux** (X11, e.g. Linux Mint Cinnamon): `.deb` package.
-- **Windows:** source is in `windows/`; the current releases are Linux only.
+- **Linux** (X11, e.g. Xubuntu or Linux Mint Cinnamon): `.deb` package.
+- **Windows:** `Setup.exe` installer.
 
-## Install
+## 📦 Install
+
+Download from the [latest release](https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases/latest).
 
 **Linux:** double-click the `.deb` file, or run `sudo apt install ./clickerskey_<version>_all.deb`.
 Then start "Clicker's Key" from your menu.
 
-**Windows:** not part of the current releases.
+**Windows:** run `ClickersKey-Setup.exe`.
 
-## Build from source (Linux)
+## 🔧 Build from source
+
+**Linux**
 
 ```
 cd linux && ./build.sh
 ```
 
 This produces `clickerskey_<version>_all.deb` from `clickerskey.py`.
-Requires: `python3`, `python3-pyqt5`, `python3-xlib`, `python3-gi`, `gir1.2-atspi-2.0`, `at-spi2-core`.
+Requires: `python3`, `python3-pyqt6` (or `python3-pyqt5`), `python3-xlib`, `python3-gi`, `gir1.2-atspi-2.0`, `at-spi2-core`.
 
-## License
+**Windows** (needs Python): run `build.bat` inside `windows/`.
+
+## 📄 License
 
 Clicker's Key is free software, released under the **GNU General Public License v3.0**.
 You may use, study, share and modify it under the terms of that license; the full text is in
@@ -73,7 +102,7 @@ The complete source for every released version is available at:
 
 ## Third-party components
 
-Clicker's Key is built on free software: Python, Qt through PyQt5 (GPL v3), python-xlib (LGPL)
+Clicker's Key is built on free software: Python, Qt through PyQt6 or PyQt5 (GPL v3), python-xlib (LGPL)
 and PyGObject (LGPL) on Linux. Their sources and licenses are available from their own projects.
 The Windows build bundles Python and PyQt5; their license texts and sources are available from
 the projects' websites.
@@ -82,7 +111,7 @@ the projects' websites.
 
 Questions or bugs: **https://github.com/mdibrahimkh217-stack/Clicker-sKey/issues**
 
-## Screenshots
+## 🖼️ More screenshots
 
 <p align="center">
   <img width="560" alt="Screenshot from 2026-11-29 12-42-16" src="https://github.com/user-attachments/assets/022e31ac-dd41-453e-b7ff-59a5749fabeb" />
