@@ -68,20 +68,29 @@ jobs:
         with: { python-version: "3.12" }
       - run: choco install innosetup -y --no-progress
         shell: cmd
-      - name: Build
-        shell: pwsh
+      - name: Install packages
+        shell: cmd
         working-directory: windows
-        run: |
-          cmd /c "build.bat > build.log 2>&1"
-          $code = $LASTEXITCODE
-          Get-Content build.log
-          if ($code -ne 0) {
-            $tail = (Get-Content build.log -Tail 30) -join "%0A"
-            Write-Host "::error title=Build log::$tail"
-            exit $code
-          }
+        timeout-minutes: 5
+        run: python -m pip install -r requirements.txt > ..\1-pip.log 2>&1
+      - name: Make icon
+        shell: cmd
+        working-directory: windows
+        timeout-minutes: 2
+        run: python clickerskey.py --make-ico clickerskey.ico > ..\2-icon.log 2>&1
+      - name: PyInstaller
+        shell: cmd
+        working-directory: windows
+        timeout-minutes: 6
+        run: python -m PyInstaller --noconfirm --windowed --name ClickersKey --icon clickerskey.ico --collect-all uiautomation --hidden-import comtypes.client clickerskey.py > ..\3-pyinstaller.log 2>&1
+      - name: Installer
+        shell: cmd
+        working-directory: windows
+        timeout-minutes: 4
+        run: iscc installer.iss > ..\4-installer.log 2>&1
       - name: Start-up and Profile menu check
-        run: python .github/smoke_windows.py
+        shell: cmd
+        run: python .github/smoke_windows.py > 5-check.log 2>&1
         timeout-minutes: 3
       - name: Collect files
         shell: pwsh
@@ -101,3 +110,12 @@ jobs:
           make_latest: "false"
           fail_on_unmatched_files: true
           files: out/*
+      - name: Report the error
+        if: failure()
+        shell: pwsh
+        run: |
+          $f = Get-ChildItem -Recurse -Depth 1 -Filter "?-*.log" | Sort-Object Name | Select-Object -Last 1
+          if ($f) {
+            $t = (Get-Content $f.FullName -Tail 30) -join "%0A"
+            Write-Host "::error title=$($f.Name)::$t"
+          }
