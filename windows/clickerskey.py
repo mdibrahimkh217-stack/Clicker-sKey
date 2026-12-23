@@ -92,7 +92,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.44.0"
+APP_VERSION = "0.45.2"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -848,7 +848,7 @@ def label_angle(p, ranks=None):
 
 
 def btn_name(n):
-    return {0: "null", 2: "Middle wheel button", 3: "Right click & hold",
+    return {0: "null", 2: "Middle Wheel Button (mouse) or Hold Left+Right key (touchpad)", 3: "Right click & hold",
             8: "Side button 1 (back)", 9: "Side button 2 (forward)"}.get(
         n, "Button %d" % n)
 
@@ -1567,7 +1567,8 @@ DEFAULT_CONFIG = {'hold_ms': 250,
  'slot_transparency': 90,
  'stairs_transparency': 0,
  'sphere_transparency': 0,
- 'font_color': 'dark',
+ 'font_color': 'white',
+ 'look_rev': 1,
  'sphere_texture': '',
  'sphere_spotlight': True,
  'stay_on_screen': False,
@@ -1976,7 +1977,7 @@ BAKED_LOOKS = {'default': {'slot_start': '#000050',
              'slot_transparency': 90,
              'stairs_transparency': 0,
              'sphere_transparency': 0,
-             'font_color': 'dark',
+             'font_color': 'white',
              'stairs_color': '#000000',
              'sphere_color': '#55557f',
              'sphere_gap': 36,
@@ -2210,6 +2211,11 @@ def clean_config(data):
             ts["green_ball"]["font_color"] = "white"      # its default font is white now
         if cfg.get("theme") == "green_ball" and all(cfg.get(k) == v for k, v in _OLD_GREEN.items()):
             cfg["font_color"] = "white"
+        if data.get("look_rev") != 1:        # saved before 0.45.2: Default's font is white now, once
+            if "default" in ts:
+                ts["default"]["font_color"] = "white"
+            if cfg.get("theme") == "default":
+                cfg["font_color"] = "white"
         if cfg.get("theme") == "pingpong" and _is_old_pingpong(cfg):
             cfg.update(clean_appearance(BAKED_LOOKS["pingpong"]))
     except (OSError, ValueError, TypeError, AttributeError):
@@ -4463,7 +4469,7 @@ class SettingsWindow(QWidget):
         act = ts[self.cur_theme]
         self.tex_path, self.tex_image, self.tex_dirty = act["globe_texture"], None, False
         self.stex_path, self.stex_image, self.stex_dirty = act["sphere_texture"], None, False
-        cfg = {"hold_ms": self.sp_hold.value(), "stairs_rest_ms": self.sp_dwell.value(),
+        cfg = {"look_rev": 1, "hold_ms": self.sp_hold.value(), "stairs_rest_ms": self.sp_dwell.value(),
                "stairs_slot": self.cb_stairs.currentData(),
                "slot_start": self.c_start.color.name(),
                "slot_end": self.c_end.color.name(),
@@ -4521,7 +4527,7 @@ class SettingsWindow(QWidget):
         box.setIcon(QMessageBox.NoIcon)
         box.setTextFormat(Qt.RichText)
         box.setText(
-            "<b>ClickersKey</b> %s<br>"
+            "<b>Clicker'skey %s (Based on %s)</b><hr>"
             "<i>Hold right-click, flick, release.</i><br><br>"
             "Your few most-used keys, one flick away from the mouse.<br>"
             "<ul>"
@@ -4541,7 +4547,7 @@ class SettingsWindow(QWidget):
             "Copyright &copy; 2026 Ibrahim<br>"
             "License: GNU General Public License v3 or later (GPL-3.0-or-later).<br>"
             "<small>This program comes with ABSOLUTELY NO WARRANTY. It is free software: "
-            "you may redistribute and modify it under the terms of the GPL.</small>" % APP_VERSION)
+            "you may redistribute and modify it under the terms of the GPL.</small>" % (APP_VERSION, "PyQt5"))
         donate_btn = box.addButton("Donate", QMessageBox.ActionRole)     # left of License
         lic_btn = box.addButton("License...", QMessageBox.ActionRole)
         box.addButton(QMessageBox.Ok)

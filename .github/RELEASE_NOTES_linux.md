@@ -1,14 +1,15 @@
-## Clicker's Key for Linux 0.45.1
+## Clicker's Key for Linux 0.45.2
 
-Download the `.deb` (X11) and run `sudo apt install ./clickerskey_0.45.1_all.deb`.
-`clickerskey-src-0_45_1.zip` is the Linux source.
+> **The Windows version runs on PyQt5. The Linux version runs on PyQt6.**
+> This Linux release runs on **PyQt6**. PyQt5 is used only as a fallback where PyQt6 is not installed.
 
-### What's new since 0.43.3
+Download the `.deb` (X11) and run `sudo apt install ./clickerskey_0.45.2_all.deb`.
+`clickerskey-src-0_45_2.zip` is the Linux source.
 
-- **Profile menu in the tray:** switch all slots to another profile from below Turn off.
-- **PyQt6**, with PyQt5 as a fallback; the Kvantum theme is followed.
-- Fixes for the on-screen globe flashing, and for the globe appearing away from the pointer when a Qt scale factor is set.
-- The About window's close button works.
-- Distance slider labels are now **Near** and **Far**.
+### What's new
+
+- **Default theme:** the label font is now White.
+- **Activation:** the middle button is now shown as **Middle Wheel Button (mouse) or Hold Left+Right key (touchpad)**.
+- **About window:** the version and the Qt it runs on are shown at the top.
 
 Free software under the GNU GPL v3 or later.

@@ -1,5 +1,4 @@
-PyQt5==5.15.11
-PyQt5-sip==12.20.1
+PyQt5
 uiautomation
 comtypes
 pyinstaller
