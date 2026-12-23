@@ -68,9 +68,18 @@ jobs:
         with: { python-version: "3.12" }
       - run: choco install innosetup -y --no-progress
         shell: cmd
-      - run: .\build.bat
-        shell: cmd
+      - name: Build
+        shell: pwsh
         working-directory: windows
+        run: |
+          cmd /c "build.bat > build.log 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content build.log
+          if ($code -ne 0) {
+            $tail = (Get-Content build.log -Tail 30) -join "%0A"
+            Write-Host "::error title=Build log::$tail"
+            exit $code
+          }
       - name: Start-up and Profile menu check
         run: python .github/smoke_windows.py
         timeout-minutes: 3
