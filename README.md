@@ -3,8 +3,7 @@
 <p align="center"><b>A tiny mouse-driven key launcher: hold right-click, flick, release, and your<br>most-used keys fire without your hand leaving the mouse.</b></p>
 
 <p align="center">
-  <a href="https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases?q=linux-v"><img alt="Linux version" src="https://img.shields.io/github/v/release/mdibrahimkh217-stack/Clicker-sKey?filter=linux-v*&label=Linux"></a>
-  <a href="https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases?q=win-v"><img alt="Windows version" src="https://img.shields.io/github/v/release/mdibrahimkh217-stack/Clicker-sKey?filter=win-v*&label=Windows"></a>
+  <a href="https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases/latest"><img alt="version" src="https://img.shields.io/github/v/release/mdibrahimkh217-stack/Clicker-sKey?label=version"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-lightgrey">
   <img alt="display server" src="https://img.shields.io/badge/Linux-X11-brightgreen">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-PyQt6%20%2F%20PyQt5-blue">
@@ -52,7 +51,7 @@ day (F11, Esc, Enter, Alt+Tab...) under your hand, and leaves the rest to the re
 
 ## 📦 Install
 
-Linux and Windows are released separately: [Linux releases](https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases?q=linux-v) · [Windows releases](https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases?q=win-v).
+Download from the [latest release](https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases/latest): it has both the Linux and the Windows files.
 
 **Linux:** double-click the `.deb` file, or run `sudo apt install ./clickerskey_<version>_all.deb`.
 Then start "Clicker's Key" from your menu.

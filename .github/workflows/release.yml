@@ -1,8 +1,7 @@
 name: Build and release
-# Linux and Windows are released separately:
+#   tag release-all       -> ONE release v<version> with both Linux and Windows files
 #   tag linux-v<version>  -> Linux only
 #   tag win-v<version>    -> Windows only
-#   tag release-all       -> one run that publishes both
 # Plain pushes to main build nothing.
 on:
   push:
@@ -25,6 +24,7 @@ jobs:
             linux-v*) [ "$GITHUB_REF_NAME" = "linux-v$L" ] || { echo "tag does not match version $L"; exit 1; }; W= ;;
             win-v*)   [ "$GITHUB_REF_NAME" = "win-v$W" ]   || { echo "tag does not match version $W"; exit 1; }; L= ;;
           esac
+          if [ "$GITHUB_REF_NAME" = release-all ] && [ "$L" != "$W" ]; then echo "versions differ: $L / $W"; exit 1; fi
           echo "linux=$L" >> "$GITHUB_OUTPUT"
           echo "win=$W" >> "$GITHUB_OUTPUT"
 
@@ -46,15 +46,8 @@ jobs:
           cp linux/clickerskey.py linux/build.sh LICENSE "src/clickerskey-src-$V/"
           (cd src && zip -r "../out/clickerskey-src-${V//./_}.zip" .)
           (cd linux && bash build.sh && cp *.deb ../out/)
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: linux-v${{ env.V }}
-          target_commitish: ${{ github.sha }}
-          name: "Clicker's Key for Linux ${{ env.V }}"
-          body_path: .github/RELEASE_NOTES_linux.md
-          make_latest: "true"
-          fail_on_unmatched_files: true
-          files: out/*
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: out/*, if-no-files-found: error }
 
   windows:
     needs: plan
@@ -101,15 +94,8 @@ jobs:
           Copy-Item LICENSE "src/clickerskey-src-win-$env:V"
           Compress-Archive "src/clickerskey-src-win-$env:V" "out/clickerskey-src-win-$($env:V.Replace('.','_')).zip"
           Copy-Item windows/Output/ClickersKey-Setup.exe out
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: win-v${{ env.V }}
-          target_commitish: ${{ github.sha }}
-          name: "Clicker's Key for Windows ${{ env.V }}"
-          body_path: .github/RELEASE_NOTES_win.md
-          make_latest: "false"
-          fail_on_unmatched_files: true
-          files: out/*
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: out/*, if-no-files-found: error }
       - name: Report the error
         if: failure()
         shell: pwsh
@@ -119,3 +105,33 @@ jobs:
             $t = (Get-Content $f.FullName -Tail 30) -join "%0A"
             Write-Host "::error title=$($f.Name)::$t"
           }
+
+  publish:
+    needs: [plan, linux, windows]
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ubuntu-latest
+    env:
+      L: ${{ needs.plan.outputs.linux }}
+      W: ${{ needs.plan.outputs.win }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - id: r
+        run: |
+          if [ -n "$L" ] && [ -n "$W" ]; then
+            { echo "tag=v$L"; echo "name=Clicker's Key v$L"; echo "notes=.github/RELEASE_NOTES.md"; echo "latest=true"; } >> "$GITHUB_OUTPUT"
+          elif [ -n "$L" ]; then
+            { echo "tag=linux-v$L"; echo "name=Clicker's Key for Linux $L"; echo "notes=.github/RELEASE_NOTES_linux.md"; echo "latest=true"; } >> "$GITHUB_OUTPUT"
+          else
+            { echo "tag=win-v$W"; echo "name=Clicker's Key for Windows $W"; echo "notes=.github/RELEASE_NOTES_win.md"; echo "latest=false"; } >> "$GITHUB_OUTPUT"
+          fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.r.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ steps.r.outputs.name }}
+          body_path: ${{ steps.r.outputs.notes }}
+          make_latest: ${{ steps.r.outputs.latest }}
+          fail_on_unmatched_files: true
+          files: out/*
