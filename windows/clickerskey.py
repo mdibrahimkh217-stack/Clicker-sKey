@@ -27,14 +27,16 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
+import zipfile
 
-from PyQt5.QtCore import (Qt, QTimer, QObject, pyqtSignal, pyqtSlot, QPointF, QRectF, QProcess,
+from PyQt5.QtCore import (QTime, Qt, QTimer, QObject, pyqtSignal, pyqtSlot, QPointF, QRectF, QProcess,
                           QBuffer, QIODevice, QPoint)
-from PyQt5.QtGui import (QPalette, QPainter, QColor, QPen, QBrush, QFont, QCursor,
+from PyQt5.QtGui import (QFontMetrics, QPalette, QPainter, QColor, QPen, QBrush, QFont, QCursor,
                          QPainterPath, QRadialGradient, QFontMetricsF,
                          QLinearGradient, QIcon, QPixmap, QImage, QImageReader, QRegion, QKeySequence)
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
-from PyQt5.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QAction,
+from PyQt5.QtWidgets import (QStyledItemDelegate, QTimeEdit, QApplication, QWidget, QSystemTrayIcon, QMenu, QAction,
                              QListWidget, QPushButton, QLabel, QLineEdit, QComboBox, QShortcut,
                              QSpinBox, QHBoxLayout, QVBoxLayout, QFormLayout, QGridLayout,
                              QMessageBox, QGroupBox, QTabWidget, QColorDialog, QSlider, QCheckBox,
@@ -92,11 +94,45 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.45.2"
+APP_VERSION = "0.46.5"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
 _tex_cache = {}
+SCHED_MAX = 1440
+
+
+def sched_dir():
+    return os.path.join(CONFIG_DIR, "sched")
+
+
+def clean_schedule(v):
+    """[[minute of day, picture path], ...] sorted, one picture per minute."""
+    out = {}
+    for x in v if isinstance(v, list) else []:
+        try:
+            m, path = int(x[0]), str(x[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            continue
+        if 0 <= m < SCHED_MAX and path:
+            out[m] = path
+    return [[m, out[m]] for m in sorted(out)]
+
+
+def scheduled_path(sched):
+    """The picture whose time was reached last (before the first time: yesterday's last one)."""
+    if not sched:
+        return ""
+    now = time.localtime()
+    m = now.tm_hour * 60 + now.tm_min
+    done = [p for t, p in sched if t <= m]
+    return done[-1] if done else sched[-1][1]
+
+
+def save_sched_image(img):
+    os.makedirs(sched_dir(), exist_ok=True)
+    path = os.path.join(sched_dir(), uuid.uuid4().hex + ".png")
+    return path if img.save(path, "PNG") else ""
 
 
 def load_texture(path):
@@ -136,7 +172,8 @@ class Style:
         self.stairs_transp = pct("stairs_transparency")
         self.sphere_transp = pct("sphere_transparency")
         self.font_dark = cfg.get("font_color") == "dark"
-        self.tex = load_texture(cfg.get("globe_texture", ""))
+        self.schedule = clean_schedule(cfg.get("globe_schedule"))
+        self.tex = load_texture(scheduled_path(self.schedule) or cfg.get("globe_texture", ""))
         self.stex = load_texture(cfg.get("sphere_texture", ""))      # picture on the label spheres
         self.sphere_spot = cfg.get("sphere_spotlight", True) is not False   # soft glowing edge
         self.sphere = QColor(cfg.get("sphere_color", "#080a12"))
@@ -1421,7 +1458,17 @@ class Controller(QObject):
         self.hold = QTimer(self)
         self.hold.setSingleShot(True)
         self.hold.timeout.connect(self.show_globe)
+        self.clock = QTimer(self)
+        self.clock.timeout.connect(self.check_schedule)
+        self.clock.start(1000)
         self.turn_on()
+
+    def check_schedule(self):
+        if STYLE.schedule:
+            tex = load_texture(scheduled_path(STYLE.schedule))
+            if tex is not STYLE.tex:
+                STYLE.tex = tex
+                self.pin.update()
 
     def turn_on(self):
         if self.enabled:
@@ -1556,7 +1603,8 @@ else:
     CONFIG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "ClickersKey")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 
-DEFAULT_CONFIG = {'hold_ms': 250,
+DEFAULT_CONFIG = {'globe_schedule': [],
+ 'hold_ms': 400,
  'stairs_rest_ms': 250,
  'stairs_slot': 6,
  'slot_start': '#000050',
@@ -1587,19 +1635,21 @@ DEFAULT_CONFIG = {'hold_ms': 250,
  'inner_touchpad': 79,
  'pointer_mode': 'auto',
  'profile': 'Default',
- 'activation_button': 3,
+ 'activation_button': 2,
  'recorded': [],
  'toggle_key': 'F9',
  'toggle_button': 0,
- 'middle_hold': True,
+ 'middle_hold': False,
  'middle_hold_ms': 1000,
- 'chord_toggle': True,
- 'actions': [{'label': '', 'type': 'keys', 'keys': 'F11', 'cmd': ''},
-             {'label': 'Screenshot', 'type': 'keys', 'keys': 'Print', 'cmd': ''},
-             {'label': 'Esc', 'type': 'keys', 'keys': 'Escape', 'cmd': ''},
+ 'chord_toggle': False,
+ 'actions': [{'label': 'AutoScroll Middle', 'type': 'click', 'keys': '', 'cmd': '',
+              'click': {'button': 2, 'double': False, 'here': True, 'cls': '', 'title': '',
+                        'ax': 'L', 'ay': 'T', 'dx': 0, 'dy': 0, 'abs': [0, 0]}},
              {'label': 'Clipboard 1', 'type': 'keys', 'keys': '', 'cmd': '', 'clip': True},
              {'label': 'Clipboard 2', 'type': 'keys', 'keys': '', 'cmd': '', 'clip': True},
-             {'label': 'Close window', 'type': 'keys', 'keys': 'Alt_L+F4', 'cmd': ''}],
+             {'label': 'F9', 'type': 'keys', 'keys': 'F9', 'cmd': ''},
+             {'label': 'Screenshot', 'type': 'keys', 'keys': 'Print', 'cmd': ''},
+             {'label': 'Esc', 'type': 'keys', 'keys': 'Escape', 'cmd': ''}],
  'stairs_color': '#000000'}
 
 _PRETTY = {"Control_L": "Ctrl", "Alt_L": "Alt", "Shift_L": "Shift", "Super_L": "Super",
@@ -1646,7 +1696,7 @@ AUTOSCROLL_ACTION = {"label": "AutoScroll Middle", "type": "click", "keys": "", 
 
 DEFAULT_PROFILE_ACTIONS = [
     AUTOSCROLL_ACTION,
-    _k("F11", "F11"), _k("Esc", "Escape"), _k("Enter", "Return"), _k("Alt+Tab", "Alt_L+Tab"),
+    _k("F9", "F9"), _k("F11", "F11"), _k("Esc", "Escape"), _k("Enter", "Return"), _k("Alt+Tab", "Alt_L+Tab"),
     _c("Lock", "rundll32.exe user32.dll,LockWorkStation"), _c("Tasks", "taskmgr"),
     _k("Copy", "Control_L+c"), _k("Paste", "Control_L+v"), _k("Cut", "Control_L+x"),
     _k("Undo", "Control_L+z"), _k("Select all", "Control_L+a"), _k("Save", "Control_L+s"),
@@ -1833,6 +1883,13 @@ def apply_ui_mode(dark):
     app.setPalette(p)
 
 
+class FixedRows(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        sz = super().sizeHint(option, index)
+        sz.setHeight(QFontMetrics(QApplication.font()).height() + 6)
+        return sz
+
+
 class ProfileDialog(QDialog):
     """A 'save as' style window: the saved profiles in a list, in save, load or delete mode."""
 
@@ -1958,7 +2015,7 @@ def stairs_labels(n_actions):
 APPEAR_KEYS = ("slot_start", "slot_end", "globe_color", "globe_texture", "globe_transparency",
                "slot_transparency", "stairs_transparency", "sphere_transparency", "font_color",
                "stairs_color", "sphere_color", "sphere_gap", "stairs_colors",
-               "sphere_texture", "sphere_spotlight")
+               "sphere_texture", "sphere_spotlight", "globe_schedule")
 EXTRA_LOOK_KEYS = ("slot_transparency", "stairs_transparency", "sphere_transparency", "font_color",
                    "stairs_color", "sphere_spotlight")
 THEME_IDS = [t for t, _ in THEME_LIST] + [t for t, _ in USER_THEME_LIST] + ["custom"]
@@ -1966,6 +2023,7 @@ THEME_IDS = [t for t, _ in THEME_LIST] + [t for t, _ in USER_THEME_LIST] + ["cus
 
 def factory_appearance():
     return json.loads(json.dumps({k: DEFAULT_CONFIG[k] for k in APPEAR_KEYS}))
+
 
 
 # The look every theme starts with (and goes back to with the theme's Reset button).
@@ -2104,6 +2162,7 @@ def baked_look(tid):
 
 def clean_appearance(e):
     out = factory_appearance()
+    out["globe_schedule"] = clean_schedule(e.get("globe_schedule"))
     for k in ("slot_start", "slot_end", "globe_color", "sphere_color"):
         if isinstance(e.get(k), str) and QColor(e[k]).isValid():
             out[k] = e[k]
@@ -2182,6 +2241,7 @@ def clean_config(data):
             cfg["theme"] = data["theme"]
         if isinstance(data.get("theme_file"), str):
             cfg["theme_file"] = data["theme_file"]
+        cfg["globe_schedule"] = clean_schedule(data.get("globe_schedule"))
         if isinstance(data.get("globe_texture"), str):
             cfg["globe_texture"] = data["globe_texture"]
         if isinstance(data.get("sphere_texture"), str):
@@ -2229,8 +2289,7 @@ def read_theme_file(path):
     globe_transparency, sphere_color, sphere_gap, stairs_color (one colour for every stairs
     switch), texture_png (a picture, base64). Returns (look, QImage or None, name)."""
     import base64
-    with open(path, "r", encoding="utf-8") as f:
-        data = json.load(f)
+    data = read_package(path)
     if not isinstance(data, dict):
         raise ValueError("not a theme file")
     known = set(APPEAR_KEYS) | {"stairs_color", "texture_png", "sphere_texture_png"}
@@ -2264,6 +2323,67 @@ def theme_texture_path(tid):
 def sphere_texture_path(tid):
     return os.path.join(CONFIG_DIR, "sphere_texture.png" if tid == "default"
                         else "sphere_texture_%s.png" % tid)
+
+
+def write_package(path, data):
+    """Plain JSON, or a zip (data.json + pictures) when there are timed textures."""
+    looks = [data] + list((data.get("theme_settings") or {}).values())
+    if not any(d.get("globe_schedule") for d in looks):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        return
+    data = json.loads(json.dumps(data))
+    names = {}
+    for d in [data] + list((data.get("theme_settings") or {}).values()):
+        d["globe_schedule"] = [[m, names.setdefault(p, "img/%d.png" % len(names))]
+                               for m, p in clean_schedule(d.get("globe_schedule")) if os.path.isfile(p)]
+    with zipfile.ZipFile(path + ".tmp", "w", zipfile.ZIP_STORED) as z:
+        z.writestr("data.json", json.dumps(data, ensure_ascii=False))
+        for src, name in names.items():
+            z.write(src, name)
+    os.replace(path + ".tmp", path)
+
+
+def read_package(path):
+    """Reads either form; a zip's pictures are unpacked under new names into the config folder."""
+    if not zipfile.is_zipfile(path):
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):                   # plain files cannot point at pictures
+            for d in [data] + list((data.get("theme_settings") or {}).values()):
+                d.pop("globe_schedule", None)
+        return data
+    try:
+        with zipfile.ZipFile(path) as z:
+            data = json.loads(z.read("data.json").decode("utf-8"))
+            done = {}
+            os.makedirs(sched_dir(), exist_ok=True)
+            for d in [data] + list((data.get("theme_settings") or {}).values()):
+                out = []
+                for m, name in clean_schedule(d.get("globe_schedule")):
+                    if name not in done:
+                        dest = os.path.join(sched_dir(), uuid.uuid4().hex + ".png")
+                        with open(dest, "wb") as f:
+                            f.write(z.read(name))
+                        done[name] = dest
+                    out.append([m, done[name]])
+                d["globe_schedule"] = out
+        return data
+    except (zipfile.BadZipFile, KeyError, AttributeError) as ex:
+        raise ValueError(str(ex))
+
+
+def prune_schedule_images(cfg):
+    """Removes unpacked pictures no theme uses any more (run at start-up)."""
+    used = set()
+    for d in [cfg] + list((cfg.get("theme_settings") or {}).values()):
+        used.update(os.path.basename(p) for _, p in clean_schedule(d.get("globe_schedule")))
+    try:
+        for n in os.listdir(sched_dir()):
+            if n not in used:
+                os.remove(os.path.join(sched_dir(), n))
+    except OSError:
+        pass
 
 
 def export_data(cfg):
@@ -2821,6 +2941,113 @@ class TextureDialog(QDialog):
             self.accept()
 
 
+class ScheduleDialog(TextureDialog):
+    """Globe textures by time of day: SL No picks a picture, Set time says when it takes over."""
+
+    def __init__(self, parent, entries):
+        super().__init__(parent)
+        self.entries = entries                       # [[minute, path], ...]
+        self.cur, self.view = 0, None
+        self.sp_no = QSpinBox()
+        self.sp_time = QTimeEdit()
+        self.sp_time.setDisplayFormat("HH:mm")
+        self.sp_time.setKeyboardTracking(False)
+        top = self.layout().itemAt(0).layout()
+        self.lb_file.hide()
+        for w in (QLabel("SL No"), self.sp_no, QLabel("Set time"), self.sp_time):
+            top.addWidget(w)
+        top.addStretch(1)
+        self.btn_remove.setText("Remove this picture")
+        self.sp_no.valueChanged.connect(self.go)
+        self.sp_time.timeChanged.connect(self.set_minute)
+        self.show_entry(0)
+
+    def geometry_now(self):
+        c = self.canvas
+        return (c.cx, c.cy, c.r) if c.has_image() else None
+
+    def store(self):
+        """Saves the crop of the shown picture if it was loaded or adjusted."""
+        if not self.canvas.has_image() or self.geometry_now() == self.view:
+            return
+        path = save_sched_image(self.canvas.crop())
+        if not path:
+            return
+        if self.cur < len(self.entries):
+            self.entries[self.cur][1] = path
+        else:
+            self.entries.append([self.free_minute(self.entries[-1][0] + 30 if self.entries else 9 * 60), path])
+        self.view = self.geometry_now()
+
+    def free_minute(self, m, skip=-1):
+        used = {e[0] for i, e in enumerate(self.entries) if i != skip}
+        for k in range(SCHED_MAX):
+            if (m + k) % SCHED_MAX not in used:
+                return (m + k) % SCHED_MAX
+        return m % SCHED_MAX
+
+    def show_entry(self, i):
+        self.cur = i
+        if i < len(self.entries):
+            img = QImage(self.entries[i][1])
+            minute = self.entries[i][0]
+        else:
+            img = QImage()
+            minute = (self.entries[-1][0] + 30) % SCHED_MAX if self.entries else 9 * 60
+        if img.isNull():
+            self.canvas.img = None
+            self.canvas.update()
+        else:
+            self.canvas.set_image(img)
+        self.view = self.geometry_now()
+        self.sp_no.blockSignals(True)
+        self.sp_no.setRange(1, min(SCHED_MAX, len(self.entries) + 1))
+        self.sp_no.setValue(i + 1)
+        self.sp_no.blockSignals(False)
+        self.sp_time.blockSignals(True)
+        self.sp_time.setTime(QTime(minute // 60, minute % 60))
+        self.sp_time.blockSignals(False)
+        self.sync()
+
+    def sync(self):
+        super().sync()
+        if hasattr(self, "sp_time"):
+            n = len(self.entries)
+            self.sp_time.setEnabled(n > 1 and self.cur < n)
+            self.sp_no.setRange(1, min(SCHED_MAX, n + 1 if n else 1))
+            self.btn_ok.setEnabled(n > 0 or self.canvas.has_image())
+            self.btn_remove.setEnabled(self.cur < n)
+
+    def load_image(self):
+        before = self.canvas.img if self.canvas.has_image() else None
+        super().load_image()
+        if self.canvas.has_image() and self.canvas.img is not before:
+            self.view = None
+            self.store()                             # listed at once, so the next SL No opens up
+            self.sync()
+
+    def go(self, no):
+        self.store()
+        self.show_entry(min(no - 1, len(self.entries)))
+
+    def set_minute(self, t):
+        if self.cur < len(self.entries):
+            m = self.free_minute(t.hour() * 60 + t.minute(), self.cur)    # taken minute: next free one
+            self.entries[self.cur][0] = m
+            self.sp_time.blockSignals(True)
+            self.sp_time.setTime(QTime(m // 60, m % 60))
+            self.sp_time.blockSignals(False)
+
+    def remove_texture(self):
+        if self.cur < len(self.entries):
+            del self.entries[self.cur]
+            self.show_entry(max(0, min(self.cur, len(self.entries) - 1)))
+
+    def ok(self):
+        self.store()
+        self.accept()
+
+
 class GlobePreview(QWidget):
     """The real globe drawing, shown with the colours currently chosen."""
     def __init__(self):
@@ -2965,6 +3192,7 @@ class SettingsWindow(QWidget):
     def build_slots_tab(self):
         w = QWidget()
         self.list = QListWidget()
+        self.list.setItemDelegate(FixedRows(self.list))
         self.list.setSelectionMode(QListWidget.ExtendedSelection)   # Shift / Ctrl + click, Ctrl+A
         self.list.currentRowChanged.connect(self.load_row)
         self.btn_assign = QPushButton("Assign")
@@ -3002,6 +3230,7 @@ class SettingsWindow(QWidget):
         shint.setWordWrap(True)
         # Actions box (top half): the loaded profile's actions, with the profile buttons on its right
         self.act_list = QListWidget()
+        self.act_list.setItemDelegate(FixedRows(self.act_list))
         self.act_list.setSelectionMode(QListWidget.ExtendedSelection)   # Shift / Ctrl + click, Ctrl+A
         self.lb_profile = QLabel()
         self.btn_psave = QPushButton("Save profile\nor slots")
@@ -3191,7 +3420,8 @@ class SettingsWindow(QWidget):
         gbox = QGroupBox("Globe color")
         gbox.setLayout(grow)
 
-        self.tex_path = cfg.get("globe_texture", "") or ""
+        self.schedule = clean_schedule(cfg.get("globe_schedule"))
+        self.tex_path = scheduled_path(self.schedule) or cfg.get("globe_texture", "") or ""
         self.tex_pixmap = load_texture(self.tex_path)
         self.tex_image = None                      # a new crop waiting to be saved
         self.tex_dirty = False
@@ -3286,7 +3516,7 @@ class SettingsWindow(QWidget):
         tform = QFormLayout()
         tform.addRow("Hold before the globe appears", self.sp_hold)
         tform.addRow("Stairs change page after", self.sp_dwell)
-        tbox = QGroupBox("Timing")
+        tbox = QGroupBox("Globe activation && Stair change timing")
         tbox.setLayout(tform)
         self.act_button = int(cfg.get("activation_button", 3))
         self.toggle_button = int(cfg.get("toggle_button", 0))
@@ -3587,6 +3817,9 @@ class SettingsWindow(QWidget):
               "sphere_gap") + EXTRA_LOOK_KEYS}
         spath = d.get("sphere_texture", "") or ""
         e["stex_path"] = spath
+        e["globe_schedule"] = clean_schedule(d.get("globe_schedule"))
+        if e["globe_schedule"]:
+            path = scheduled_path(e["globe_schedule"])
         e["stex_pixmap"] = load_texture(spath)
         e["stex_image"] = None
         e["stex_dirty"] = False
@@ -3616,6 +3849,7 @@ class SettingsWindow(QWidget):
         e["stairs_colors"] = sc
         e["tex_path"], e["tex_pixmap"] = self.tex_path, self.tex_pixmap
         e["tex_image"], e["tex_dirty"] = self.tex_image, self.tex_dirty
+        e["globe_schedule"] = list(self.schedule)
         e["sphere_spotlight"] = self.ck_spot.isChecked()
         e["stex_path"], e["stex_pixmap"] = self.stex_path, self.stex_pixmap
         e["stex_image"], e["stex_dirty"] = self.stex_image, self.stex_dirty
@@ -3623,6 +3857,7 @@ class SettingsWindow(QWidget):
     def apply_theme(self, tid):
         """Shows the look remembered for theme `tid` in the Customization widgets."""
         e = self.theme_store[tid]
+        self.schedule = list(e["globe_schedule"])
         self.c_start.set_color(e["slot_start"])
         self.c_end.set_color(e["slot_end"])
         self.c_globe.set_color(e["globe_color"])
@@ -3685,7 +3920,8 @@ class SettingsWindow(QWidget):
             d["stairs_color"] = self.stairs_widgets[0][1].color.name()
         else:
             d["stairs_color"] = self.stairs_base
-        if self.tex_pixmap is not None:
+        d["globe_schedule"] = list(self.schedule)
+        if self.tex_pixmap is not None and not self.schedule:
             import base64
             buf = QBuffer()
             buf.open(QIODevice.WriteOnly)
@@ -3713,8 +3949,9 @@ class SettingsWindow(QWidget):
         if not path.lower().endswith(".json"):
             path += ".json"
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(self.theme_dict(self.theme_name), f, indent=2, ensure_ascii=False)
+            if self.schedule:
+                path = path[:-5] + ".cktheme"
+            write_package(path, self.theme_dict(self.theme_name))
         except OSError as ex:
             QMessageBox.warning(self, "ClickersKey", "Could not write the file:\n%s" % ex)
             return
@@ -3760,21 +3997,18 @@ class SettingsWindow(QWidget):
         self.update_preview()
 
     def pick_texture(self):
-        if self.tex_image is not None:
-            existing = self.tex_image
-        elif self.tex_pixmap is not None:
-            existing = self.tex_pixmap.toImage()
-        else:
-            existing = None
-        dlg = TextureDialog(self, existing)
-        if dlg.exec_() != QDialog.Accepted:
+        entries = [list(x) for x in self.schedule]
+        if not entries and self.tex_pixmap is not None:      # an existing single picture becomes SL 01
+            path = save_sched_image(self.tex_pixmap.toImage())
+            if path:
+                entries = [[9 * 60, path]]
+        dlg = ScheduleDialog(self, entries)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        if dlg.removed:
-            self.tex_image, self.tex_pixmap = None, None
-        else:
-            self.tex_image = dlg.result_image
-            self.tex_pixmap = QPixmap.fromImage(self.tex_image)
-        self.tex_dirty = True
+        self.schedule = clean_schedule(dlg.entries)
+        self.tex_path = scheduled_path(self.schedule)
+        self.tex_pixmap = load_texture(self.tex_path)
+        self.tex_image, self.tex_dirty = None, not self.schedule
         self.c_tex.set_pixmap(self.tex_pixmap)
         self.update_preview()
 
@@ -4029,7 +4263,7 @@ class SettingsWindow(QWidget):
 
     def reset_btn(self):
         self.stop_btn_record()
-        self.act_button = 0 if self.ck_stay.isChecked() else 3   # null: only the on-screen globe
+        self.act_button = 0 if self.ck_stay.isChecked() else 2   # null: only the on-screen globe
         self.ed_btn.setText(btn_name(self.act_button))
         self.apply_act_rules()
 
@@ -4456,7 +4690,9 @@ class SettingsWindow(QWidget):
         ts = {}
         for tid, e in self.theme_store.items():
             ts[tid] = {"slot_start": e["slot_start"], "slot_end": e["slot_end"],
-                       "globe_color": e["globe_color"], "globe_texture": self.persist_texture(tid, e),
+                       "globe_color": e["globe_color"],
+                       "globe_texture": "" if e["globe_schedule"] else self.persist_texture(tid, e),
+                       "globe_schedule": e["globe_schedule"],
                        "globe_transparency": e["globe_transparency"],
                        "slot_transparency": e["slot_transparency"],
                        "stairs_transparency": e["stairs_transparency"],
@@ -4467,14 +4703,15 @@ class SettingsWindow(QWidget):
                        "sphere_spotlight": bool(e.get("sphere_spotlight", True)),
                        "stairs_colors": dict(e["stairs_colors"])}
         act = ts[self.cur_theme]
-        self.tex_path, self.tex_image, self.tex_dirty = act["globe_texture"], None, False
+        self.tex_path, self.tex_image, self.tex_dirty = (scheduled_path(act["globe_schedule"])
+                                                        or act["globe_texture"]), None, False
         self.stex_path, self.stex_image, self.stex_dirty = act["sphere_texture"], None, False
         cfg = {"look_rev": 1, "hold_ms": self.sp_hold.value(), "stairs_rest_ms": self.sp_dwell.value(),
                "stairs_slot": self.cb_stairs.currentData(),
                "slot_start": self.c_start.color.name(),
                "slot_end": self.c_end.color.name(),
                "globe_color": self.c_globe.color.name(),
-               "globe_texture": act["globe_texture"],
+               "globe_texture": act["globe_texture"], "globe_schedule": act["globe_schedule"],
                "sphere_texture": act["sphere_texture"],
                "sphere_spotlight": act["sphere_spotlight"],
                "theme": self.cur_theme, "theme_file": self.theme_file,
@@ -4617,8 +4854,10 @@ class SettingsWindow(QWidget):
         if not path.lower().endswith(".json"):
             path += ".json"
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(export_data(cfg), f, indent=2, ensure_ascii=False)
+            data = export_data(cfg)
+            if any(e.get("globe_schedule") for e in [data] + list(data.get("theme_settings", {}).values())):
+                path = path[:-5] + ".ckset"
+            write_package(path, data)
         except OSError as ex:
             QMessageBox.warning(self, "ClickersKey", "Could not write the file:\n%s" % ex)
             return
@@ -4627,12 +4866,11 @@ class SettingsWindow(QWidget):
     def import_settings(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Import settings", os.path.expanduser("~"),
-            "ClickersKey settings (*.json);;All files (*)")
+            "ClickersKey settings (*.json *.ckset);;All files (*)")
         if not path:
             return
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+            data = read_package(path)
             if not isinstance(data, dict) or not isinstance(data.get("actions"), list):
                 raise ValueError("not a settings file")
         except (OSError, ValueError):
@@ -5039,6 +5277,7 @@ class App(QObject):
         act_quit = QAction("Quit", self.menu)
         act_quit.triggered.connect(self.quit)
         self.profile_menu = QMenu("Profile", self.menu)
+        prune_schedule_images(self.cfg)
         self.picked_profile = self.cfg.get("profile", DEFAULT_PROFILE)
         self.menu.addAction(self.act_toggle)
         self.menu.addMenu(self.profile_menu)

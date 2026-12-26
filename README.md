@@ -1,6 +1,6 @@
 <h1 align="center">🖱️ Clicker's Key</h1>
 
-<p align="center"><b>A tiny mouse-driven key launcher: hold right-click, flick, release, and your<br>most-used keys fire without your hand leaving the mouse.</b></p>
+<p align="center"><b>A tiny mouse-driven key launcher: hold the middle button, flick, release, and your<br>most-used keys fire without your hand leaving the mouse.</b></p>
 
 <p align="center">
   <a href="https://github.com/mdibrahimkh217-stack/Clicker-sKey/releases/latest"><img alt="version" src="https://img.shields.io/github/v/release/mdibrahimkh217-stack/Clicker-sKey?label=version"></a>
@@ -24,7 +24,7 @@
 
 ---
 
-Clicker's Key is a small mouse-driven key launcher. Hold the right mouse button and a globe
+Clicker's Key is a small mouse-driven key launcher. Hold the middle mouse button (default) and a globe
 appears under the cursor. Flick toward a slot and release to fire it. Release in the middle
 to cancel. It is not a keyboard replacement: it keeps the handful of keys you reach for all
 day (F11, Esc, Enter, Alt+Tab...) under your hand, and leaves the rest to the real keyboard.
