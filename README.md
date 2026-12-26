@@ -44,6 +44,20 @@ day (F11, Esc, Enter, Alt+Tab...) under your hand, and leaves the rest to the re
 - **Profiles from the tray:** switch every slot at once from the Profile menu.
 - Lives in the system tray; starts quietly at login without opening any window.
 
+## 🎞️ Globe pictures, clocks and animations
+
+1. **Customization → Globe texture → Load texture**, then select one picture or many.
+2. Pictures are cropped from the centre automatically. To change one, type its number in **SL No**, move or resize the circle, then press **OK**.
+3. **Set time** is when picture 1 starts. Every picture gets 24 h ÷ the number of pictures: 24 pictures = 1 hour each, 1440 = 1 minute, 86400 = 1 second (very large sets are untested).
+4. **Save theme** writes `.json` for one picture and `.cktheme` for several. Only the cropped pictures go into the theme; originals stay on your computer.
+5. **Load theme** opens a theme; then press **Save & apply**.
+
+**Ready-made clocks:** [12-hour](Theme/digital-clock-ampm.cktheme) · [24-hour](Theme/digital-clock-24h.cktheme)
+
+**Make your own with any AI:** give it [Animation-handover.md](Theme/Animation-handover.md). It asks what you want (30 ideas) and makes numbered pictures that fit the globe.
+
+See the [changelog](CHANGELOG.md).
+
 ## 💻 Platforms
 
 - **Linux** (X11, e.g. Xubuntu or Linux Mint Cinnamon): `.deb` package.

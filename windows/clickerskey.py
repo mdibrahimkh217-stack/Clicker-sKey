@@ -17,6 +17,7 @@ Run with --hidden: tray icon only (used at login).
 Settings live in %APPDATA%\\ClickersKey\\config.json
 (or in a "data" folder next to the program when a file named portable.txt sits there)
 """
+import shutil
 import glob
 import json
 import math
@@ -30,7 +31,7 @@ import time
 import uuid
 import zipfile
 
-from PyQt5.QtCore import (QTime, Qt, QTimer, QObject, pyqtSignal, pyqtSlot, QPointF, QRectF, QProcess,
+from PyQt5.QtCore import (QLocale, QTime, Qt, QTimer, QObject, pyqtSignal, pyqtSlot, QPointF, QRectF, QProcess,
                           QBuffer, QIODevice, QPoint)
 from PyQt5.QtGui import (QFontMetrics, QPalette, QPainter, QColor, QPen, QBrush, QFont, QCursor,
                          QPainterPath, QRadialGradient, QFontMetricsF,
@@ -94,7 +95,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.46.5"
+APP_VERSION = "0.47.0"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -106,32 +107,116 @@ def sched_dir():
     return os.path.join(CONFIG_DIR, "sched")
 
 
+def ampm_flag():
+    return os.path.join(CONFIG_DIR, "ampm")
+
+
 def clean_schedule(v):
-    """[[minute of day, picture path], ...] sorted, one picture per minute."""
-    out = {}
+    """[[start minute of picture 1, path], ...] in serial order."""
+    out = []
     for x in v if isinstance(v, list) else []:
         try:
-            m, path = int(x[0]), str(x[1])
+            m, path = int(x[0]) % 1440, str(x[1])
         except (TypeError, ValueError, IndexError, KeyError):
             continue
-        if 0 <= m < SCHED_MAX and path:
-            out[m] = path
-    return [[m, out[m]] for m in sorted(out)]
+        if path:
+            out.append([out[0][0] if out else m, path])
+    return out
+
+
+def _ms_in_cycle(start):
+    t = time.time()
+    n = time.localtime(t)
+    ms = (n.tm_hour * 3600 + n.tm_min * 60 + n.tm_sec) * 1000 + int(t % 1 * 1000)
+    return (ms - start * 60000) % 86400000
 
 
 def scheduled_path(sched):
-    """The picture whose time was reached last (before the first time: yesterday's last one)."""
+    """All pictures share 24 h equally."""
     if not sched:
         return ""
-    now = time.localtime()
-    m = now.tm_hour * 60 + now.tm_min
-    done = [p for t, p in sched if t <= m]
-    return done[-1] if done else sched[-1][1]
+    return sched[_ms_in_cycle(sched[0][0]) * len(sched) // 86400000][1]
+
+
+def next_change_ms(sched):
+    n, t = len(sched), _ms_in_cycle(sched[0][0])
+    nxt = -(-(t * n // 86400000 + 1) * 86400000 // n)
+    return max(20, min(1000, nxt - t))
+
+
+def pic_ext(path):
+    e = os.path.splitext(path)[1].lower()
+    return ".jpg" if e in (".jpg", ".jpeg") else e if e in (".png", ".webp") else ".png"
+
+
+def serial_key(name):
+    stem = os.path.splitext(os.path.basename(name))[0]
+    return (0, int(stem), "") if stem.isdecimal() else (1, 0, stem.lower())
+
+
+def src_map(folder):
+    try:
+        with open(os.path.join(folder, "src.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def renumber(folder):
+    """Renames the pictures to 1, 2, 3...; other names go to the end."""
+    old = sorted((n for n in os.listdir(folder)
+                  if n.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))), key=serial_key)
+    new = ["%d%s" % (i + 1, pic_ext(n)) for i, n in enumerate(old)]
+    if old != new:
+        src = src_map(folder)
+        for i, n in enumerate(old):
+            os.replace(os.path.join(folder, n), os.path.join(folder, "_%d.tmp" % i))
+        for i, n in enumerate(new):
+            os.replace(os.path.join(folder, "_%d.tmp" % i), os.path.join(folder, n))
+        with open(os.path.join(folder, "src.json"), "w", encoding="utf-8") as f:
+            json.dump({b: src[a] for a, b in zip(old, new) if a in src}, f)
+    return [os.path.join(folder, n) for n in new]
+
+
+def new_folder():
+    d = os.path.join(sched_dir(), uuid.uuid4().hex)
+    os.makedirs(d)
+    return d
+
+
+def save_pic(img, path):
+    return img.save(path, None, -1 if path.endswith(".png") else 92)
+
+
+def center_crop(img):
+    s = min(img.width(), img.height())
+    return img.copy((img.width() - s) // 2, (img.height() - s) // 2, s, s).scaled(
+        TEX_SIZE, TEX_SIZE, Qt.AspectRatioMode.IgnoreAspectRatio,
+        Qt.TransformationMode.SmoothTransformation)
+
+
+def round_off(pm):
+    """JPEG has no transparency: cut the circle while loading."""
+    out = QPixmap(pm.size())
+    out.fill(QColor(0, 0, 0, 0))
+    qp = QPainter(out)
+    qp.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addEllipse(QRectF(out.rect()))
+    qp.setClipPath(path)
+    qp.drawPixmap(0, 0, pm)
+    qp.end()
+    return out
+
+
+def read_picture(path):
+    rd = QImageReader(path)
+    rd.setAutoTransform(True)
+    return rd.read()
 
 
 def save_sched_image(img):
-    os.makedirs(sched_dir(), exist_ok=True)
-    path = os.path.join(sched_dir(), uuid.uuid4().hex + ".png")
+    path = os.path.join(new_folder(), "1.png")
     return path if img.save(path, "PNG") else ""
 
 
@@ -147,6 +232,8 @@ def load_texture(path):
         return _tex_cache[key]
     img = QImage(path)
     pm = QPixmap.fromImage(img) if not img.isNull() else None
+    if pm is not None and not img.hasAlphaChannel():
+        pm = round_off(pm)
     _tex_cache.clear()
     _tex_cache[key] = pm
     return pm
@@ -1464,6 +1551,7 @@ class Controller(QObject):
         self.turn_on()
 
     def check_schedule(self):
+        self.clock.setInterval(next_change_ms(STYLE.schedule) if STYLE.schedule else 1000)
         if STYLE.schedule:
             tex = load_texture(scheduled_path(STYLE.schedule))
             if tex is not STYLE.tex:
@@ -2335,7 +2423,7 @@ def write_package(path, data):
     data = json.loads(json.dumps(data))
     names = {}
     for d in [data] + list((data.get("theme_settings") or {}).values()):
-        d["globe_schedule"] = [[m, names.setdefault(p, "img/%d.png" % len(names))]
+        d["globe_schedule"] = [[m, names.setdefault(p, "img/%d%s" % (len(names) + 1, pic_ext(p)))]
                                for m, p in clean_schedule(d.get("globe_schedule")) if os.path.isfile(p)]
     with zipfile.ZipFile(path + ".tmp", "w", zipfile.ZIP_STORED) as z:
         z.writestr("data.json", json.dumps(data, ensure_ascii=False))
@@ -2356,34 +2444,48 @@ def read_package(path):
     try:
         with zipfile.ZipFile(path) as z:
             data = json.loads(z.read("data.json").decode("utf-8"))
-            done = {}
             os.makedirs(sched_dir(), exist_ok=True)
-            for d in [data] + list((data.get("theme_settings") or {}).values()):
-                out = []
-                for m, name in clean_schedule(d.get("globe_schedule")):
-                    if name not in done:
-                        dest = os.path.join(sched_dir(), uuid.uuid4().hex + ".png")
-                        with open(dest, "wb") as f:
-                            f.write(z.read(name))
-                        done[name] = dest
-                    out.append([m, done[name]])
-                d["globe_schedule"] = out
+            looks = [data] + list((data.get("theme_settings") or {}).values())
+            for d in looks:
+                sch = clean_schedule(d.get("globe_schedule"))
+                if not sch:
+                    continue
+                names = [n for _, n in sch]
+                if len(looks) == 1:          # theme file: whatever is in img/ counts
+                    names = [n for n in z.namelist() if n.startswith("img/") and not n.endswith("/")]
+                folder = new_folder()
+                for k, n in enumerate(sorted(names, key=serial_key)):
+                    base = os.path.basename(n) if len(looks) == 1 else "%d%s" % (k + 1, pic_ext(n))
+                    with open(os.path.join(folder, base), "wb") as f:
+                        f.write(z.read(n))
+                d["globe_schedule"] = [[sch[0][0], p] for p in renumber(folder)]
         return data
     except (zipfile.BadZipFile, KeyError, AttributeError) as ex:
         raise ValueError(str(ex))
 
 
 def prune_schedule_images(cfg):
-    """Removes unpacked pictures no theme uses any more (run at start-up)."""
-    used = set()
+    """Start-up: renumbers theme folders, then removes unused pictures."""
+    used, origs = set(), set()
     for d in [cfg] + list((cfg.get("theme_settings") or {}).values()):
-        used.update(os.path.basename(p) for _, p in clean_schedule(d.get("globe_schedule")))
-    try:
-        for n in os.listdir(sched_dir()):
-            if n not in used:
-                os.remove(os.path.join(sched_dir(), n))
-    except OSError:
-        pass
+        s = clean_schedule(d.get("globe_schedule"))
+        if not s:
+            continue
+        folder = os.path.dirname(s[0][1])
+        if os.path.dirname(folder) == sched_dir() and os.path.isdir(folder):
+            d["globe_schedule"] = [[s[0][0], p] for p in renumber(folder)]
+            used.add(folder)
+            origs.update(v[0] for v in src_map(folder).values() if v[0])
+        else:
+            used.update(p for _, p in s)
+    for root, keep in ((sched_dir(), used), (os.path.join(CONFIG_DIR, "originals"), origs)):
+        try:
+            for n in os.listdir(root):
+                p = os.path.join(root, n)
+                if p not in keep:
+                    shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
+        except OSError:
+            pass
 
 
 def export_data(cfg):
@@ -2942,109 +3044,162 @@ class TextureDialog(QDialog):
 
 
 class ScheduleDialog(TextureDialog):
-    """Globe textures by time of day: SL No picks a picture, Set time says when it takes over."""
+    """Globe textures sharing 24 h. SL No picks one; Set time is when No. 1 starts."""
 
     def __init__(self, parent, entries):
         super().__init__(parent)
-        self.entries = entries                       # [[minute, path], ...]
+        self.start = entries[0][0] if entries else 9 * 60
+        # one item per picture: [cropped file or None, new crop or None, original, geometry]
+        self.items = []
+        src = src_map(os.path.dirname(entries[0][1])) if entries else {}
+        for _, p in entries:
+            s = src.get(os.path.basename(p)) or [None, None]
+            self.items.append([p, None, s[0], s[1]])
         self.cur, self.view = 0, None
+        self.btn_load.setText("Load texture")
         self.sp_no = QSpinBox()
+        self.sp_no.setKeyboardTracking(False)
+        self.sp_no.setRange(1, 99999999)
+        self.sp_no.setFixedWidth(max(self.sp_no.sizeHint().width(),
+                                     self.fontMetrics().horizontalAdvance("0" * 8) + 40))
         self.sp_time = QTimeEdit()
-        self.sp_time.setDisplayFormat("HH:mm")
-        self.sp_time.setKeyboardTracking(False)
+        self.sp_time.setLocale(QLocale.c())
+        self.sp_time.setDisplayFormat("hh:mm AP")
+        self.sp_time.setFixedWidth(self.sp_time.sizeHint().width())
+        self.sp_time.setTime(QTime(self.start // 60, self.start % 60))
+        self.ck_24 = QCheckBox("24H")
+        self.ck_24.toggled.connect(self.set_24)
+        self.ck_24.setChecked(not os.path.exists(ampm_flag()) and os.path.exists(ampm_flag() + "24"))
         top = self.layout().itemAt(0).layout()
         self.lb_file.hide()
-        for w in (QLabel("SL No"), self.sp_no, QLabel("Set time"), self.sp_time):
+        for w in (QLabel("SL No"), self.sp_no, QLabel("Set time"), self.sp_time, self.ck_24):
             top.addWidget(w)
         top.addStretch(1)
         self.btn_remove.setText("Remove this picture")
         self.sp_no.valueChanged.connect(self.go)
-        self.sp_time.timeChanged.connect(self.set_minute)
         self.show_entry(0)
+
+    def set_24(self, on):
+        self.sp_time.setDisplayFormat("HH:mm" if on else "hh:mm AP")
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            if on:
+                open(ampm_flag() + "24", "w").close()
+                if os.path.exists(ampm_flag()):
+                    os.remove(ampm_flag())
+            elif os.path.exists(ampm_flag() + "24"):
+                os.remove(ampm_flag() + "24")
+        except OSError:
+            pass
 
     def geometry_now(self):
         c = self.canvas
-        return (c.cx, c.cy, c.r) if c.has_image() else None
+        return [c.cx, c.cy, c.r] if c.has_image() else None
 
     def store(self):
-        """Saves the crop of the shown picture if it was loaded or adjusted."""
-        if not self.canvas.has_image() or self.geometry_now() == self.view:
-            return
-        path = save_sched_image(self.canvas.crop())
-        if not path:
-            return
-        if self.cur < len(self.entries):
-            self.entries[self.cur][1] = path
-        else:
-            self.entries.append([self.free_minute(self.entries[-1][0] + 30 if self.entries else 9 * 60), path])
-        self.view = self.geometry_now()
-
-    def free_minute(self, m, skip=-1):
-        used = {e[0] for i, e in enumerate(self.entries) if i != skip}
-        for k in range(SCHED_MAX):
-            if (m + k) % SCHED_MAX not in used:
-                return (m + k) % SCHED_MAX
-        return m % SCHED_MAX
+        g = self.geometry_now()
+        if g and g != self.view and self.cur < len(self.items):
+            self.items[self.cur][1] = self.canvas.crop()
+            self.items[self.cur][3] = g
+            self.view = g
 
     def show_entry(self, i):
         self.cur = i
-        if i < len(self.entries):
-            img = QImage(self.entries[i][1])
-            minute = self.entries[i][0]
-        else:
-            img = QImage()
-            minute = (self.entries[-1][0] + 30) % SCHED_MAX if self.entries else 9 * 60
+        img, geo = QImage(), None
+        if i < len(self.items):
+            path, crop, orig, geo = self.items[i]
+            if orig and os.path.isfile(orig):
+                img = read_picture(orig)
+            else:
+                img, geo = (crop if crop is not None else QImage(path)), None
         if img.isNull():
             self.canvas.img = None
-            self.canvas.update()
         else:
-            self.canvas.set_image(img)
+            self.canvas.set_image(img.convertToFormat(QImage.Format.Format_ARGB32))
+            if geo:
+                self.canvas.cx, self.canvas.cy, self.canvas.r = geo
+        self.canvas.update()
         self.view = self.geometry_now()
         self.sp_no.blockSignals(True)
-        self.sp_no.setRange(1, min(SCHED_MAX, len(self.entries) + 1))
         self.sp_no.setValue(i + 1)
         self.sp_no.blockSignals(False)
-        self.sp_time.blockSignals(True)
-        self.sp_time.setTime(QTime(minute // 60, minute % 60))
-        self.sp_time.blockSignals(False)
         self.sync()
 
     def sync(self):
-        super().sync()
+        TextureDialog.sync(self)
         if hasattr(self, "sp_time"):
-            n = len(self.entries)
-            self.sp_time.setEnabled(n > 1 and self.cur < n)
-            self.sp_no.setRange(1, min(SCHED_MAX, n + 1 if n else 1))
-            self.btn_ok.setEnabled(n > 0 or self.canvas.has_image())
+            n = len(self.items)
+            self.sp_time.setEnabled(n > 1)
+            self.btn_ok.setEnabled(n > 0)
             self.btn_remove.setEnabled(self.cur < n)
 
     def load_image(self):
-        before = self.canvas.img if self.canvas.has_image() else None
-        super().load_image()
-        if self.canvas.has_image() and self.canvas.img is not before:
-            self.view = None
-            self.store()                             # listed at once, so the next SL No opens up
-            self.sync()
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Load texture", os.path.expanduser("~"),
+            "Images (*.png *.jpg *.jpeg *.webp)")
+        if not paths:
+            return
+        paths.sort(key=serial_key)
+        W = __import__(QDialog.__module__, fromlist=["QProgressDialog"])
+        bar = W.QProgressDialog("Loading pictures...", "Cancel", 0, len(paths), self)
+        bar.setWindowModality(Qt.WindowModality.WindowModal)
+        keep = os.path.join(CONFIG_DIR, "originals")
+        os.makedirs(keep, exist_ok=True)
+        tmp, got = new_folder(), []
+        for k, p in enumerate(paths):
+            bar.setValue(k)
+            if bar.wasCanceled():
+                return
+            img = read_picture(p)
+            if img.isNull():
+                continue
+            orig = os.path.join(keep, uuid.uuid4().hex + pic_ext(p))
+            shutil.copyfile(p, orig)
+            out = os.path.join(tmp, "%d%s" % (k + 1, pic_ext(p)))
+            if save_pic(center_crop(img), out):
+                got.append([out, None, orig, None])
+        bar.setValue(len(paths))
+        if not got:
+            QMessageBox.warning(self, "ClickersKey", "No picture could be opened.")
+            return
+        self.store()
+        at = self.cur
+        if len(got) == 1:
+            self.items[at:at + 1] = got
+        elif at < len(self.items):
+            self.items, at = got, 0
+        else:
+            self.items += got
+        self.show_entry(at)
 
     def go(self, no):
         self.store()
-        self.show_entry(min(no - 1, len(self.entries)))
-
-    def set_minute(self, t):
-        if self.cur < len(self.entries):
-            m = self.free_minute(t.hour() * 60 + t.minute(), self.cur)    # taken minute: next free one
-            self.entries[self.cur][0] = m
-            self.sp_time.blockSignals(True)
-            self.sp_time.setTime(QTime(m // 60, m % 60))
-            self.sp_time.blockSignals(False)
+        self.show_entry(max(0, min(no, len(self.items) + 1) - 1))
 
     def remove_texture(self):
-        if self.cur < len(self.entries):
-            del self.entries[self.cur]
-            self.show_entry(max(0, min(self.cur, len(self.entries) - 1)))
+        if self.cur < len(self.items):
+            del self.items[self.cur]
+            self.show_entry(max(0, min(self.cur, len(self.items) - 1)))
 
     def ok(self):
         self.store()
+        t = self.sp_time.time()
+        start = t.hour() * 60 + t.minute()
+        folder, src, self.entries = new_folder(), {}, []
+        for i, (path, crop, orig, geo) in enumerate(self.items):
+            name = "%d%s" % (i + 1, pic_ext(path))
+            out = os.path.join(folder, name)
+            if crop is not None:
+                save_pic(crop, out)
+            else:
+                try:
+                    os.link(path, out)
+                except OSError:
+                    shutil.copyfile(path, out)
+            src[name] = [orig, geo]
+            self.entries.append([start, out])
+        with open(os.path.join(folder, "src.json"), "w", encoding="utf-8") as f:
+            json.dump(src, f)
         self.accept()
 
 
@@ -3935,6 +4090,11 @@ class SettingsWindow(QWidget):
             d["sphere_texture_png"] = base64.b64encode(bytes(buf2.data())).decode("ascii")
         return d
 
+    def may_replace(self, path):
+        return not os.path.exists(path) or QMessageBox.question(
+            self, "ClickersKey", "This file already exists:\n%s\n\nReplace it?" % path) \
+            == QMessageBox.StandardButton.Yes
+
     def save_theme_file(self):
         name, ok = QInputDialog.getText(self, "Save theme", "Theme name:", text=self.theme_name)
         if not ok or not name.strip():
@@ -3951,6 +4111,8 @@ class SettingsWindow(QWidget):
         try:
             if self.schedule:
                 path = path[:-5] + ".cktheme"
+                if not self.may_replace(path):
+                    return
             write_package(path, self.theme_dict(self.theme_name))
         except OSError as ex:
             QMessageBox.warning(self, "ClickersKey", "Could not write the file:\n%s" % ex)
@@ -3986,6 +4148,9 @@ class SettingsWindow(QWidget):
         else:
             e["stex_pixmap"] = None
             e["stex_path"] = ""
+        if e["globe_schedule"]:
+            e["tex_path"] = scheduled_path(e["globe_schedule"])
+            e["tex_pixmap"] = load_texture(e["tex_path"])
         self.theme_store["custom"] = e
         self.theme_file = path
         self.set_theme("custom")
@@ -4006,6 +4171,13 @@ class SettingsWindow(QWidget):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         self.schedule = clean_schedule(dlg.entries)
+        if len(self.schedule) == 1:                      # one picture: a plain .json theme
+            self.tex_pixmap = load_texture(self.schedule[0][1])
+            self.tex_image, self.tex_dirty = self.tex_pixmap.toImage(), True
+            self.schedule, self.tex_path = [], ""
+            self.c_tex.set_pixmap(self.tex_pixmap)
+            self.update_preview()
+            return
         self.tex_path = scheduled_path(self.schedule)
         self.tex_pixmap = load_texture(self.tex_path)
         self.tex_image, self.tex_dirty = None, not self.schedule
@@ -4857,6 +5029,8 @@ class SettingsWindow(QWidget):
             data = export_data(cfg)
             if any(e.get("globe_schedule") for e in [data] + list(data.get("theme_settings", {}).values())):
                 path = path[:-5] + ".ckset"
+                if not self.may_replace(path):
+                    return
             write_package(path, data)
         except OSError as ex:
             QMessageBox.warning(self, "ClickersKey", "Could not write the file:\n%s" % ex)

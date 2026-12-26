@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")"
 
 NAME=clickerskey
-VER=0.46.5
+VER=0.47.0
 PKG=${NAME}_${VER}_all
 rm -rf "$PKG" "$PKG.deb"
 
@@ -84,7 +84,7 @@ Version: $VER
 Section: utils
 Priority: optional
 Architecture: all
-Depends: python3, python3-pyqt6 | python3-pyqt5, qt6-gtk-platformtheme | qt5-gtk-platformtheme, libxcb-cursor0, python3-xlib, python3-gi, gir1.2-atspi-2.0, at-spi2-core
+Depends: python3, python3-pyqt6 | python3-pyqt5, qt6-gtk-platformtheme | qt5-gtk-platformtheme, libxcb-cursor0, python3-xlib, python3-gi, gir1.2-atspi-2.0, at-spi2-core, qt6-image-formats-plugins | qt5-image-formats-plugins
 Recommends: qt6-style-kvantum | qt5-style-kvantum
 Maintainer: Ibrahim
 Description: ClickersKey - globe-style mouse key launcher
