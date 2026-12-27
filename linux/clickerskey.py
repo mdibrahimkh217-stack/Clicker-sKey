@@ -16,6 +16,7 @@ Run with no arguments: opens the settings window and a tray icon.
 Run with --hidden: tray icon only (used at login).
 Settings live in ~/.config/clickerskey/config.json
 """
+import bisect
 import shutil
 import glob
 import json
@@ -143,36 +144,76 @@ def ampm_flag():
 
 
 def clean_schedule(v):
-    """[[start minute of picture 1, path], ...] in serial order."""
+    """[[start minute, path, own second-of-day or None, start-set flag], ...] in serial order."""
     out = []
     for x in v if isinstance(v, list) else []:
         try:
-            m, path = int(x[0]) % 1440, str(x[1])
+            m, path = float(x[0]) % 1440, str(x[1])
         except (TypeError, ValueError, IndexError, KeyError):
             continue
-        if path:
-            out.append([out[0][0] if out else m, path])
+        if not path:
+            continue
+        pin = x[2] if len(x) > 2 and isinstance(x[2], int) else None
+        e = [out[0][0] if out else m, path]
+        flag = bool(len(x) > 3 and x[3])
+        if pin is not None or flag:
+            e += [pin, flag]
+        out.append(e)
     return out
 
 
-def _ms_in_cycle(start):
+DAY = 86400000
+_line_cache = [None, None]
+
+
+def timeline(start, pins):
+    """(base ms, change times after base, picture shown from each of them).
+    A pin is order*86400 + second of day. A moved picture leaves its own slot, so the picture
+    before stays there; of two equal times the one set last wins."""
+    n = len(pins)
+    base = int(round(start * 60000))
+    events = {i * DAY / n: i for i, p in enumerate(pins) if p is None}
+    for p, i in sorted((p, i) for i, p in enumerate(pins) if p is not None):
+        t = (p % 86400 * 1000 - base) % DAY
+        for k in [k for k in events if 0 < k - t < 1000 and pins[events[k]] is None]:
+            del events[k]
+        events[t] = i
+    off = sorted(events)
+    return base, off, [events[t] for t in off]
+
+
+def line_of(sched):
+    if _line_cache[0] is not sched:
+        _line_cache[:] = [sched, timeline(sched[0][0], [e[2] if len(e) > 2 else None for e in sched])]
+    return _line_cache[1]
+
+
+def _now_ms():
     t = time.time()
     n = time.localtime(t)
-    ms = (n.tm_hour * 3600 + n.tm_min * 60 + n.tm_sec) * 1000 + int(t % 1 * 1000)
-    return (ms - start * 60000) % 86400000
+    return (n.tm_hour * 3600 + n.tm_min * 60 + n.tm_sec) * 1000 + int(t % 1 * 1000)
 
 
 def scheduled_path(sched):
-    """All pictures share 24 h equally."""
     if not sched:
         return ""
-    return sched[_ms_in_cycle(sched[0][0]) * len(sched) // 86400000][1]
+    base, off, who = line_of(sched)
+    return sched[who[bisect.bisect_right(off, (_now_ms() - base) % DAY) - 1]][1]
 
 
 def next_change_ms(sched):
-    n, t = len(sched), _ms_in_cycle(sched[0][0])
-    nxt = -(-(t * n // 86400000 + 1) * 86400000 // n)
-    return max(20, min(1000, nxt - t))
+    base, off, _ = line_of(sched)
+    t = (_now_ms() - base) % DAY
+    i = bisect.bisect_right(off, t)
+    nxt = off[i] if i < len(off) else DAY
+    return max(20, min(1000, int(nxt - t) + 1))
+
+
+def regroup(folder, start, extra):
+    """Renumbers a folder; own times stay with their picture. extra: old file name -> tail."""
+    old = sorted((n for n in os.listdir(folder)
+                  if n.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))), key=serial_key)
+    return [[start, p] + list(extra.get(n, [])) for n, p in zip(old, renumber(folder))]
 
 
 def pic_ext(path):
@@ -3023,11 +3064,13 @@ def write_package(path, data):
     data = json.loads(json.dumps(data))
     names = {}
     for d in [data] + list((data.get("theme_settings") or {}).values()):
-        d["globe_schedule"] = [[m, names.setdefault(p, "img/%d%s" % (len(names) + 1, pic_ext(p)))]
-                               for m, p in clean_schedule(d.get("globe_schedule")) if os.path.isfile(p)]
+        d["globe_schedule"] = [[m, names.setdefault(p, "img/%d%s" % (len(names) + 1, pic_ext(p))), *tail]
+                               for m, p, *tail in clean_schedule(d.get("globe_schedule"))]
     with zipfile.ZipFile(path + ".tmp", "w", zipfile.ZIP_STORED) as z:
         z.writestr("data.json", json.dumps(data, ensure_ascii=False))
         for src, name in names.items():
+            if not os.path.isfile(src):
+                continue
             z.write(src, name)
     os.replace(path + ".tmp", path)
 
@@ -3050,15 +3093,14 @@ def read_package(path):
                 sch = clean_schedule(d.get("globe_schedule"))
                 if not sch:
                     continue
-                names = [n for _, n in sch]
-                if len(looks) == 1:          # theme file: whatever is in img/ counts
-                    names = [n for n in z.namelist() if n.startswith("img/") and not n.endswith("/")]
-                folder = new_folder()
-                for k, n in enumerate(sorted(names, key=serial_key)):
-                    base = os.path.basename(n) if len(looks) == 1 else "%d%s" % (k + 1, pic_ext(n))
-                    with open(os.path.join(folder, base), "wb") as f:
-                        f.write(z.read(n))
-                d["globe_schedule"] = [[sch[0][0], p] for p in renumber(folder)]
+                folder, inside, new = new_folder(), set(z.namelist()), []
+                for k, e in enumerate(sch):
+                    path = os.path.join(folder, "%d%s" % (k + 1, pic_ext(e[1])))
+                    if e[1] in inside:                # a missing picture keeps its number
+                        with open(path, "wb") as f:
+                            f.write(z.read(e[1]))
+                    new.append([sch[0][0], path, e[2] if len(e) > 2 else None, False])
+                d["globe_schedule"] = new
         return data
     except (zipfile.BadZipFile, KeyError, AttributeError) as ex:
         raise ValueError(str(ex))
@@ -3073,11 +3115,11 @@ def prune_schedule_images(cfg):
             continue
         folder = os.path.dirname(s[0][1])
         if os.path.dirname(folder) == sched_dir() and os.path.isdir(folder):
-            d["globe_schedule"] = [[s[0][0], p] for p in renumber(folder)]
+            d["globe_schedule"] = s
             used.add(folder)
             origs.update(v[0] for v in src_map(folder).values() if v[0])
         else:
-            used.update(p for _, p in s)
+            used.update(e[1] for e in s)
     for root, keep in ((sched_dir(), used), (os.path.join(CONFIG_DIR, "originals"), origs)):
         try:
             for n in os.listdir(root):
@@ -3649,18 +3691,25 @@ class TextureDialog(QDialog):
             self.accept()
 
 
+INFO_TEXT = ("The first time you set for picture 1 moves the whole theme. After that, each time "
+             "a time you set only adds that picture there; other pictures keep their own times. "
+             "Use \"Reset to auto\" to start again.")
+
+
 class ScheduleDialog(TextureDialog):
     """Globe textures sharing 24 h. SL No picks one; Set time is when No. 1 starts."""
 
     def __init__(self, parent, entries):
         super().__init__(parent)
         self.start = entries[0][0] if entries else 9 * 60
+        self.started = bool(entries and len(entries[0]) > 3 and entries[0][3])
         # one item per picture: [cropped file or None, new crop or None, original, geometry]
         self.items = []
         src = src_map(os.path.dirname(entries[0][1])) if entries else {}
-        for _, p in entries:
+        for e in entries:
+            p = e[1]
             s = src.get(os.path.basename(p)) or [None, None]
-            self.items.append([p, None, s[0], s[1]])
+            self.items.append([p, None, s[0], s[1], e[2] if len(e) > 2 else None])
         self.cur, self.view = 0, None
         self.btn_load.setText("Load texture")
         self.sp_no = QSpinBox()
@@ -3670,9 +3719,9 @@ class ScheduleDialog(TextureDialog):
                                      self.fontMetrics().horizontalAdvance("0" * 8) + 40))
         self.sp_time = QTimeEdit()
         self.sp_time.setLocale(QLocale.c())
-        self.sp_time.setDisplayFormat("hh:mm AP")
-        self.sp_time.setFixedWidth(self.sp_time.sizeHint().width())
-        self.sp_time.setTime(QTime(self.start // 60, self.start % 60))
+        self.sp_time.setDisplayFormat("hh:mm:ss AP")
+        self.sp_time.setFixedWidth(self.sp_time.sizeHint().width() + 8)
+        self.shown = self.sp_time.time()
         self.ck_24 = QCheckBox("24H")
         self.ck_24.toggled.connect(self.set_24)
         self.ck_24.setChecked(not os.path.exists(ampm_flag()) and os.path.exists(ampm_flag() + "24"))
@@ -3681,12 +3730,24 @@ class ScheduleDialog(TextureDialog):
         for w in (QLabel("SL No"), self.sp_no, QLabel("Set time"), self.sp_time, self.ck_24):
             top.addWidget(w)
         top.addStretch(1)
+        W = __import__(QDialog.__module__, fromlist=["QToolButton"])
+        info = W.QToolButton()
+        info.setText("\u24d8")
+        info.setAutoRaise(True)
+        info.setToolTip(INFO_TEXT)
+        info.clicked.connect(self.info)
+        top.addWidget(info)
+        self.btn_reset = QPushButton("Reset to auto")
+        self.btn_reset.setAutoDefault(False)
+        self.btn_reset.clicked.connect(self.reset_auto)
+        bottom = self.layout().itemAt(2).layout()
+        bottom.insertWidget(bottom.indexOf(self.btn_remove), self.btn_reset)
         self.btn_remove.setText("Remove this picture")
         self.sp_no.valueChanged.connect(self.go)
         self.show_entry(0)
 
     def set_24(self, on):
-        self.sp_time.setDisplayFormat("HH:mm" if on else "hh:mm AP")
+        self.sp_time.setDisplayFormat("HH:mm:ss" if on else "hh:mm:ss AP")
         try:
             os.makedirs(CONFIG_DIR, exist_ok=True)
             if on:
@@ -3697,6 +3758,61 @@ class ScheduleDialog(TextureDialog):
                 os.remove(ampm_flag() + "24")
         except OSError:
             pass
+
+    def show_time(self):
+        pins = [it[4] for it in self.items] or [None]
+        line = timeline(self.start, pins)
+        pin = pins[self.cur] if self.cur < len(pins) else None
+        if pin is not None:
+            sec = pin % 86400
+        else:
+            sec = int(line[0] + self.cur * DAY / len(pins)) // 1000 % 86400 if self.cur < len(pins) else int(self.start * 60)
+        self.sp_time.setTime(QTime(sec // 3600, sec // 60 % 60, sec % 60))
+        self.shown = self.sp_time.time()
+
+    def take_time(self):
+        """Keeps an edited time."""
+        t = self.sp_time.time()
+        if self.cur >= len(self.items) or t == self.shown:
+            return True
+        sec = t.hour() * 3600 + t.minute() * 60 + t.second()
+        if self.cur == 0 and not self.started:
+            self.start = sec / 60
+        else:
+            order = max([it[4] // 86400 for it in self.items if it[4] is not None], default=0) + 1
+            self.items[self.cur][4] = order * 86400 + sec
+        self.started, self.shown = True, t
+        return True
+
+    def warn_lost(self):
+        """OK still keeps the theme; this only says what will not be seen."""
+        _, _, who = timeline(self.start, [it[4] for it in self.items])
+        hidden = sorted(set(range(len(self.items))) - set(who))
+        gone = [i for i, it in enumerate(self.items) if it[1] is None and not os.path.isfile(it[0])]
+        text = []
+        for title, lst in (("Never shown", hidden), ("File missing (blank globe)", gone)):
+            if lst:
+                text.append("%s: %d picture(s), No. %s" % (title, len(lst), ", ".join(
+                    str(i + 1) for i in lst[:10]) + (" ..." if len(lst) > 10 else "")))
+        if text:
+            QMessageBox.warning(self, "ClickersKey", "Some pictures will not be seen.\n\n" + "\n".join(text))
+
+    def reset_auto(self):
+        self.items = [it for it in self.items if it[1] is not None or os.path.isfile(it[0])]
+        for it in self.items:
+            it[4] = None
+        folder = os.path.dirname(self.items[0][0]) if self.items else ""
+        if os.path.dirname(folder) == sched_dir():      # pictures put there by hand go last
+            have = {it[0] for it in self.items}
+            for name in sorted(os.listdir(folder), key=serial_key):
+                p = os.path.join(folder, name)
+                if p not in have and name.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+                    self.items.append([p, None, None, None, None])
+        self.started = False
+        self.show_entry(max(0, min(self.cur, len(self.items) - 1)))
+
+    def info(self):
+        QMessageBox.information(self, "Set time", INFO_TEXT)
 
     def geometry_now(self):
         c = self.canvas
@@ -3713,7 +3829,7 @@ class ScheduleDialog(TextureDialog):
         self.cur = i
         img, geo = QImage(), None
         if i < len(self.items):
-            path, crop, orig, geo = self.items[i]
+            path, crop, orig, geo, _ = self.items[i]
             if orig and os.path.isfile(orig):
                 img = read_picture(orig)
             else:
@@ -3729,6 +3845,7 @@ class ScheduleDialog(TextureDialog):
         self.sp_no.blockSignals(True)
         self.sp_no.setValue(i + 1)
         self.sp_no.blockSignals(False)
+        self.show_time()
         self.sync()
 
     def sync(self):
@@ -3763,7 +3880,7 @@ class ScheduleDialog(TextureDialog):
             shutil.copyfile(p, orig)
             out = os.path.join(tmp, "%d%s" % (k + 1, pic_ext(p)))
             if save_pic(center_crop(img), out):
-                got.append([out, None, orig, None])
+                got.append([out, None, orig, None, None])
         bar.setValue(len(paths))
         if not got:
             QMessageBox.warning(self, "ClickersKey", "No picture could be opened.")
@@ -3771,6 +3888,8 @@ class ScheduleDialog(TextureDialog):
         self.store()
         at = self.cur
         if len(got) == 1:
+            if at < len(self.items):
+                got[0][4] = self.items[at][4]
             self.items[at:at + 1] = got
         elif at < len(self.items):
             self.items, at = got, 0
@@ -3779,6 +3898,11 @@ class ScheduleDialog(TextureDialog):
         self.show_entry(at)
 
     def go(self, no):
+        if not self.take_time():
+            self.sp_no.blockSignals(True)
+            self.sp_no.setValue(self.cur + 1)
+            self.sp_no.blockSignals(False)
+            return
         self.store()
         self.show_entry(max(0, min(no, len(self.items) + 1) - 1))
 
@@ -3788,22 +3912,24 @@ class ScheduleDialog(TextureDialog):
             self.show_entry(max(0, min(self.cur, len(self.items) - 1)))
 
     def ok(self):
+        if not self.take_time():
+            return
         self.store()
-        t = self.sp_time.time()
-        start = t.hour() * 60 + t.minute()
+        if self.items:
+            self.warn_lost()
         folder, src, self.entries = new_folder(), {}, []
-        for i, (path, crop, orig, geo) in enumerate(self.items):
+        for i, (path, crop, orig, geo, pin) in enumerate(self.items):
             name = "%d%s" % (i + 1, pic_ext(path))
             out = os.path.join(folder, name)
             if crop is not None:
                 save_pic(crop, out)
-            else:
+            elif os.path.isfile(path):
                 try:
                     os.link(path, out)
                 except OSError:
                     shutil.copyfile(path, out)
             src[name] = [orig, geo]
-            self.entries.append([start, out])
+            self.entries.append([self.start, out, pin, self.started])
         with open(os.path.join(folder, "src.json"), "w", encoding="utf-8") as f:
             json.dump(src, f)
         self.accept()

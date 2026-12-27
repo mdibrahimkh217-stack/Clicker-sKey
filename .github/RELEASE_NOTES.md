@@ -4,6 +4,8 @@
 - 🕘 **Set time:** when picture 1 starts, in a 12-hour or **24H** box.
 - ✂️ **Auto crop:** pictures are centre-cropped; type a number in **SL No** to re-crop one.
 - 🔢 **Auto rename:** pictures stay numbered 1, 2, 3…
+- 📌 **Your own times:** after the first start time, a time set on any picture only adds it there; the rest keep their times. **Reset to auto** starts over, and **ⓘ** explains it.
+- ⚠️ A notice on **OK** lists pictures that will never be shown or whose file is missing.
 - 📦 One picture saves as `.json`, several as `.cktheme`.
 - 🕐 Two clock themes (12-hour and 24-hour) and an AI handover note for making your own animations.
 

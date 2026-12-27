@@ -48,7 +48,7 @@ day (F11, Esc, Enter, Alt+Tab...) under your hand, and leaves the rest to the re
 
 1. **Customization → Globe texture → Load texture**, then select one picture or many.
 2. Pictures are cropped from the centre automatically. To change one, type its number in **SL No**, move or resize the circle, then press **OK**.
-3. **Set time** is when picture 1 starts. Every picture gets 24 h ÷ the number of pictures: 24 pictures = 1 hour each, 1440 = 1 minute, 86400 = 1 second (very large sets are untested).
+3. Every picture gets 24 h ÷ the number of pictures. The first **Set time** you give picture 1 moves the whole theme; later, a time set on a picture adds it there while the others keep their times. **Reset to auto** clears your times and renumbers.
 4. **Save theme** writes `.json` for one picture and `.cktheme` for several. Only the cropped pictures go into the theme; originals stay on your computer.
 5. **Load theme** opens a theme; then press **Save & apply**.
 
