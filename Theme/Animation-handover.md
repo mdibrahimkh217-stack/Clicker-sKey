@@ -107,10 +107,52 @@ This is allowed when the user chooses it. Do not refuse or silently reduce the n
 - If you can only generate images one at a time, say so, suggest 24 or 96 pictures, and keep the same description of the scene in every request. Never write clock times with an image generator unless you have checked every digit.
 - If you cannot make picture files at all, say so. Do not pretend. Give one detailed prompt per picture instead.
 
-## Step 5: Hand over
-Give all pictures as one download (a ZIP of the numbered files) and tell the user:
-- how many pictures there are and how long each stays,
-- which time picture 1 stands for,
-- to unzip them and select them all together.
+## Step 5: Deliver one ready theme file
+
+**The final result must be a single `.cktheme` file.** Do not deliver a folder of pictures, and do not ask the user to select pictures or set a time by hand.
+
+If you write a Python script, use this template. Change **only** `NAME`, `FRAMES`, `START` and `draw_frame()`. Do not change the saving part.
+
+```python
+import io, json, math, zipfile
+from PIL import Image, ImageDraw          # pip install pillow
+
+NAME = "My animation"
+FRAMES = 1440          # how many pictures share 24 hours
+START = 0              # when picture 1 starts, in minutes after midnight (0 = 12:00 AM)
+SIZE = 400
+
+
+def draw_frame(i, n):
+    """Return picture number i (0 ... n-1) as a SIZE x SIZE image."""
+    day = i / n                                   # 0 = picture 1, 0.5 = twelve hours later
+    im = Image.new("RGB", (SIZE, SIZE), (10, 20, 50))
+    d = ImageDraw.Draw(im)
+    x = 200 + 120 * math.cos(2 * math.pi * day)   # EXAMPLE ONLY: replace with your scene
+    y = 200 + 120 * math.sin(2 * math.pi * day)
+    d.ellipse([x - 30, y - 30, x + 30, y + 30], fill=(255, 210, 60))
+    return im
+
+
+# ---------- do not change below ----------
+FILE = "".join(c if c.isalnum() else "-" for c in NAME) + ".cktheme"
+schedule = []
+with zipfile.ZipFile(FILE, "w") as z:
+    for i in range(FRAMES):
+        buf = io.BytesIO()
+        draw_frame(i, FRAMES).convert("RGB").save(buf, "PNG")
+        name = f"img/{i + 1}.png"
+        z.writestr(name, buf.getvalue())
+        schedule.append([START, name])
+        if (i + 1) % 100 == 0:
+            print(i + 1, "of", FRAMES)
+    z.writestr("data.json", json.dumps({"name": NAME, "globe_transparency": 0,
+                                        "globe_schedule": schedule}))
+print("Done:", FILE)
+```
+
+If you make pictures without code, pack them into the same layout yourself: a ZIP renamed to `.cktheme`, with `img/1.png`, `img/2.png` ... and `data.json` as above (every pair uses the same `START`). If you cannot make files, give the user the script.
+
+Tell the user: how to run it (`pip install pillow`, then `python3 make_theme.py`), how many pictures there are, and that the `.cktheme` file is opened with **Load theme**, then **Save & apply**.
 
 Check first: the count is right, no number is missing, all sizes match, and nothing important is cut off by the circle.
