@@ -1,4 +1,5 @@
-## New in 0.47.0
+## New in 0.49.0
+- 🌄 **Days:** the Aqua hue theme is now **Days**, a built-in theme that changes with the time of day. Also shipped as `Days.cktheme`.
 - 🖼️ **Picture sets:** pick many pictures at once with **Load texture** (PNG, JPEG, WebP).
 - ⏱️ **Auto-interval:** all pictures share 24 hours equally, from 24 pictures to tens of thousands.
 - 🕘 **Set time:** when picture 1 starts, in a 12-hour or **24H** box.
