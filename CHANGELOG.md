@@ -1,6 +1,12 @@
 # Changelog
 
 ## 0.49.0
+- 📌 Set your own time on any picture; **Reset to auto** starts over, **ⓘ** explains it.
+- 🌅 **Days:** the former "Aqua hue" theme now changes with the time of day.
+- 🖼️ Picture-set themes (`.json` / `.cktheme`) with automatic 24-hour sharing, auto crop and auto numbering.
+- 🤖 The animation handover note now makes AI scripts output a ready `.cktheme`.
+
+## 0.49.0
 - 🌄 **Days:** the Aqua hue theme is now **Days**, a built-in theme that changes with the time of day. Also shipped as `Days.cktheme`.
 - Version number moved on so this build is not mixed up with earlier 0.47.0 files.
 
