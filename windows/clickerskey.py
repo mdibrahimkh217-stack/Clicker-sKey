@@ -22,6 +22,7 @@ import base64
 import bisect
 import shutil
 import glob
+import ctypes
 import json
 import math
 import os
@@ -31,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 import zipfile
 
@@ -60,7 +62,7 @@ SIZE = 360         # overlay window size at 100 %
 INNER_MOUSE = 0    # inner globe in percent (0 = today's dead zone, 80 = 80 % of the radius)
 INNER_TOUCH = 0
 DEAD_NOW = DEAD    # dead zone used by the globe that is open right now
-LABEL_MIN = 0.6    # below 60 % globe size the spheres keep their 60 % size and distance
+LABEL_MIN = 0.8    # below 80 % globe size the spheres keep their 80 % size and distance
 STAY_ON = False    # "Stays on screen": a small globe is always shown, spheres appear on hover
 STAY_POS = (-1, -1)  # where that globe sits (-1 = default corner)
 INNER_MAX = 80
@@ -98,7 +100,7 @@ def _lerp_color(c1, c2, t):
 STAIRS_VISIBLE = 5                   # stairs colours shown before a scroll bar appears
 STAIRS_COL = 56                      # width of one stairs colour column
 STAIRS_H = 66                        # height of the circles + their labels
-APP_VERSION = "0.49.0"
+APP_VERSION = "0.50.7"
 SPH_ASPECT = 1.5                     # sphere picture frame: width : height = 3 : 2
 SPH_TEX_W, SPH_TEX_H = 240, 160      # the sphere picture is kept at this small size
 TEX_SIZE = 400                       # saved texture is a TEX_SIZE x TEX_SIZE circle crop
@@ -306,6 +308,9 @@ class Style:
         self.tex = load_texture(scheduled_path(self.schedule) or cfg.get("globe_texture", ""))
         self.stex = load_texture(cfg.get("sphere_texture", ""))      # picture on the label spheres
         self.sphere_spot = cfg.get("sphere_spotlight", True) is not False   # soft glowing edge
+        self.follow_font = cfg.get("follow_system_font") is True
+        if self.follow_font:
+            refresh_system_font()
         self.sphere = QColor(cfg.get("sphere_color", "#080a12"))
         if not self.sphere.isValid():
             self.sphere = QColor("#080a12")
@@ -600,7 +605,7 @@ def cut_for(inner):
 
 
 def label_min():
-    """The smallest size the label spheres keep (60 % of the normal globe), in screen scale."""
+    """The smallest size the label spheres keep (80 % of the normal globe), in screen scale."""
     return LABEL_MIN * _dpi_factor()
 
 
@@ -1023,7 +1028,8 @@ def btn_name(n):
 def view_size(style=None):
     """Logical overlay size: grows when the spheres are moved far from the globe."""
     style = style or STYLE
-    return int(max(SIZE, 2 * (GLOBE_R + style.sphere_gap + 62)))
+    pad = follow_pad() + FOLLOW_GROW if style.follow_font else 62
+    return int(max(SIZE, 2 * (GLOBE_R + style.sphere_gap + pad)))
 
 
 def clip_push(text):
@@ -1165,6 +1171,161 @@ def _tex_bubble(tex, rx, ry, ux, uy, L, ks, spot):
     return img, w, h
 
 
+# ------------------------------------------------------- "Follow system font"
+FOLLOW_MAX_CHARS = 21      # longest label while following the system font
+FOLLOW_GROW = 80           # how far the sphere ring may move out to make room (px)
+_sys_font = None
+_follow_cache = {}
+
+
+class _LOGFONT(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_long) for n in ("h", "w", "esc", "ori", "weight")] + \
+               [(n, ctypes.c_byte) for n in ("italic", "under", "strike", "charset",
+                                             "outp", "clip", "quality", "pitch")] + \
+               [("face", ctypes.c_wchar * 32)]
+
+
+class _METRICS(ctypes.Structure):          # NONCLIENTMETRICSW
+    _fields_ = [("size", ctypes.c_uint)] + \
+               [(n, ctypes.c_int) for n in ("border", "vscroll", "hscroll", "capw", "caph")] + \
+               [("caption", _LOGFONT), ("smw", ctypes.c_int), ("smh", ctypes.c_int),
+                ("smcaption", _LOGFONT), ("menuw", ctypes.c_int), ("menuh", ctypes.c_int),
+                ("menu", _LOGFONT), ("status", _LOGFONT), ("message", _LOGFONT),
+                ("padded", ctypes.c_int)]
+
+
+def _text_scale():
+    """Settings > Accessibility > Text size (100 ... 225 %)."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Accessibility") as k:
+            return max(1.0, min(2.25, winreg.QueryValueEx(k, "TextScaleFactor")[0] / 100.0))
+    except (ImportError, OSError, TypeError):
+        return 1.0
+
+
+def _find_system_font():
+    """The font Windows uses for messages: face, size, weight, italic."""
+    try:
+        m = _METRICS()
+        m.size = ctypes.sizeof(m)
+        if ctypes.windll.user32.SystemParametersInfoW(0x29, m.size, ctypes.byref(m), 0):
+            lf = m.message
+            f = QFont(lf.face)
+            # the globe is already enlarged by the display scaling: do not apply it twice
+            f.setPixelSize(max(1, int(round(abs(lf.h) / _dpi_factor() * _text_scale()))))
+            f.setWeight({100: 0, 200: 12, 300: 25, 400: 50, 500: 57, 600: 63,
+                         700: 75, 800: 81, 900: 87}.get(lf.weight, 50))     # Qt5 scale
+            f.setItalic(bool(lf.italic))
+            return f
+    except (AttributeError, OSError):
+        pass
+    return QFont(QApplication.font("QMenu"))
+
+
+def refresh_system_font():
+    global _sys_font
+    if QApplication.instance() is None:
+        return
+    _sys_font = _find_system_font()
+    _follow_cache.clear()
+
+
+def system_font():
+    if _sys_font is None:
+        refresh_system_font()
+    return QFont(_sys_font)
+
+
+def graphemes(text):
+    """Characters as a reader sees them: an emoji or a Bengali conjunct is never cut in half."""
+    out, join = [], False
+    for ch in text:
+        o = ord(ch)
+        glue = (unicodedata.category(ch).startswith("M") or o in (0x200C, 0x200D)
+                or 0xFE00 <= o <= 0xFE0F or 0x1F3FB <= o <= 0x1F3FF or 0xE0020 <= o <= 0xE007F)
+        flag = (0x1F1E6 <= o <= 0x1F1FF and out and len(out[-1]) == 1
+                and 0x1F1E6 <= ord(out[-1]) <= 0x1F1FF)
+        if out and (glue or join or flag):
+            out[-1] += ch
+        else:
+            out.append(ch)
+        join = o in (0x200D, 0x09CD, 0x094D)
+    return out
+
+
+def cut_label(text, n, dots=True):
+    core = text.rstrip("\u2026")
+    g = graphemes(core)
+    if len(g) <= n:
+        return text if dots else core
+    return "".join(g[:n]).rstrip() + ("\u2026" if dots else "")
+
+
+def follow_pad():
+    """Room kept outside the ring for a label; depends on the font only, so the window
+    does not change size when the labels change."""
+    w = QFontMetricsF(system_font()).horizontalAdvance("n" * FOLLOW_MAX_CHARS)
+    return int(max(62.0, min(170.0, w / 2.0 + 12.0)))
+
+
+def follow_layout(items, angles, gap):
+    """items: label texts, angles: their screen angles. The ring sits where the Distance
+    slider puts it, moved out only as much as the font size asks for (never because a text is
+    long). Then labels get shorter (21 ... 1 + dots), then one letter, then a part of one.
+    Returns (ring radius, [(lines, rx, ry)], clipped)."""
+    font = system_font()
+    key = (font.toString(), gap, tuple(items), tuple(int(round(a)) for a in angles))
+    hit = _follow_cache.get(key)
+    if hit is not None:
+        return hit
+    fm = QFontMetricsF(font)
+    lh, cap = fm.height(), follow_pad() - 2.0
+
+    def measure(n, dots):
+        out = []
+        for t in items:
+            lines = _wrap(cut_label(t, n, dots))
+            w = max(fm.horizontalAdvance(l) for l in lines)
+            out.append((lines, w / 2.0 + 8.0, lh * len(lines) / 2.0 + 6.0))
+        return out
+
+    def fits(boxes, lr):
+        placed = []
+        for (_lines, rx, ry), a in zip(boxes, angles):
+            if rx > cap:
+                return False
+            x, y = lr * math.cos(math.radians(a)), lr * math.sin(math.radians(a))
+            hw, hh = rx * 0.85, ry * 0.85
+            if math.hypot(max(abs(x) - hw, 0.0), max(abs(y) - hh, 0.0)) < GLOBE_R * 0.45:
+                return False                      # would cover the globe
+            if any(abs(x - px) < hw + pw and abs(y - py) < hh + ph for px, py, pw, ph in placed):
+                return False                      # would sit on a neighbour
+            placed.append((x, y, hw, hh))
+        return True
+
+    # 17 px is the line height of an ordinary 10 pt font: no extra distance up to there
+    far = GLOBE_R + gap + int(max(0.0, min(float(FOLLOW_GROW), (lh - 17.0) * 2.5)))
+    tries = [(n, True, far) for n in range(FOLLOW_MAX_CHARS, 0, -1)]
+    tries.append((1, False, far))
+    result = None
+    for n, dots, lr in tries:
+        boxes = measure(n, dots)
+        if fits(boxes, lr):
+            result = (lr, boxes, False)
+            break
+    if result is None:                            # not even one letter fits: show part of it
+        pts = [(far * math.cos(math.radians(a)), far * math.sin(math.radians(a))) for a in angles]
+        near = min([math.hypot(a[0] - b[0], a[1] - b[1]) for i, a in enumerate(pts)
+                    for b in pts[i + 1:]] + [2.0 * cap])
+        r = max(14.0, min(cap, near / 2.0))
+        result = (far, [(ls, min(rx, r), min(ry, r)) for ls, rx, ry in measure(1, False)], True)
+    if len(_follow_cache) > 300:
+        _follow_cache.clear()
+    _follow_cache[key] = result
+    return result
+
+
 def draw_labels(qp, c, ring, rot=0.0, style=None):
     """Fixed-ring labels on a tight dark halo that fades outward, so they read
     on any screen colour. Labels sit at ring position j + rot (wheel turn)."""
@@ -1174,10 +1335,21 @@ def draw_labels(qp, c, ring, rot=0.0, style=None):
     lh = fm.height()
     st_rank = next((j for j, it in enumerate(ring) if is_stairs(it)), None)
     ranks = [r for r in range(RING) if r != st_rank]
+    follow = style.follow_font
+    if follow:
+        font = system_font()
+        fm = QFontMetricsF(font)
+        lh = fm.height()
+        used = [j for j, it in enumerate(ring) if it is not None]
+        home = [key_angle(AS[j]) if j == st_rank else label_angle(ranks.index(j) + round(rot), ranks)
+                for j in used]
+        far_r, boxes, clipped = follow_layout([item_label(ring[j]) for j in used], home,
+                                              style.sphere_gap)
+        boxes = dict(zip(used, boxes))
     for j, item in enumerate(ring):
         if item is None:
             continue
-        lines = _wrap(item_label(item))
+        lines = boxes[j][0] if follow else _wrap(item_label(item))
         w = max(fm.horizontalAdvance(l) for l in lines)
         h = lh * len(lines)
         if j == st_rank:
@@ -1186,12 +1358,14 @@ def draw_labels(qp, c, ring, rot=0.0, style=None):
             ad = label_angle(ranks.index(j) + rot, ranks)
         a = math.radians(ad)
         ux, uy = math.cos(a), math.sin(a)
-        lr = GLOBE_R + style.sphere_gap
+        lr = far_r if follow else GLOBE_R + style.sphere_gap
         lx = c.x() + ux * lr
         ly = c.y() + uy * lr
 
         rx = w / 2.0 + 8.0
         ry = h / 2.0 + 6.0
+        if follow:
+            rx, ry = boxes[j][1], boxes[j][2]
         L = math.sqrt((rx * ux) ** 2 + (ry * uy) ** 2)
         if is_stairs(item):
             sc = style.stairs_color(item[0])
@@ -1215,6 +1389,21 @@ def draw_labels(qp, c, ring, rot=0.0, style=None):
                 qp.setBrush(QColor(*col, int(255 * ks)))
             qp.drawEllipse(QPointF(lx, ly), rx, ry)
 
+        if follow:                  # drawText (not outlines), so colour emoji show
+            qp.save()
+            qp.setFont(font)
+            qp.setPen(style.font_qcolor())
+            if clipped:
+                oval = QPainterPath()
+                oval.addEllipse(QPointF(lx, ly), rx, ry)
+                qp.setClipPath(oval, Qt.IntersectClip)
+                qp.drawText(QPointF(lx - rx * 0.6, ly - ry * 0.7 + fm.ascent()), lines[0])
+            else:
+                for k, line in enumerate(lines):
+                    lw = fm.horizontalAdvance(line)
+                    qp.drawText(QPointF(lx - lw / 2.0, ly - h / 2.0 + k * lh + fm.ascent()), line)
+            qp.restore()
+            continue
         path = QPainterPath()
         for k, line in enumerate(lines):
             lw = fm.horizontalAdvance(line)
@@ -1338,7 +1527,7 @@ class Overlay(QWidget):
         self.theme.paint(qp, c, ring, self.model.rot, STYLE)
         if self.show_labels:
             k = max(self.scale, label_min()) / self.scale
-            if k > 1.0001:                      # small globe: spheres keep their 60 % size and distance
+            if k > 1.0001:                      # small globe: spheres keep their 80 % size and distance
                 qp.scale(k, k)
             draw_labels(qp, c, ring, self.rot_anim, STYLE)
         qp.end()
@@ -1591,7 +1780,27 @@ class Controller(QObject):
         self.clock = QTimer(self)
         self.clock.timeout.connect(self.check_schedule)
         self.clock.start(1000)
+        self.font_seen = None                 # the system font the pinned globe is sized for
+        self.font_clock = QTimer(self)
+        self.font_clock.timeout.connect(self.check_font)
+        self.font_clock.start(2000)
         self.turn_on()
+
+    def check_font(self):
+        """"Follow system font": a new system font or size is taken in while running."""
+        if not STYLE.follow_font:
+            self.font_seen = None
+            return
+        refresh_system_font()
+        now = system_font().toString()
+        if now != self.font_seen:
+            self.font_seen = now
+            if STAY_ON and self.enabled and not self.active and not self.pin.expanded:
+                self.pin.apply_geometry()
+                self.pin.update()
+            for w in QApplication.topLevelWidgets():
+                if isinstance(w, SettingsWindow) and w.isVisible():
+                    w.update_preview()
 
     def check_schedule(self):
         self.clock.setInterval(next_change_ms(STYLE.schedule) if STYLE.schedule else 1000)
@@ -1750,6 +1959,7 @@ DEFAULT_CONFIG = {'globe_schedule': [],
  'look_rev': 1,
  'sphere_texture': '',
  'sphere_spotlight': True,
+ 'follow_system_font': False,
  'stay_on_screen': False,
  'ui_dark': None,
  'stay_x': -1,
@@ -2552,6 +2762,8 @@ def clean_config(data):
             cfg["profile"] = data["profile"].strip()
         if isinstance(data.get("toggle_key"), str):
             cfg["toggle_key"] = data["toggle_key"]
+        if isinstance(data.get("follow_system_font"), bool):
+            cfg["follow_system_font"] = data["follow_system_font"]
         if isinstance(data.get("stay_on_screen"), bool):
             cfg["stay_on_screen"] = data["stay_on_screen"]
         if isinstance(data.get("ui_dark"), bool):
@@ -3561,13 +3773,18 @@ class GlobePreview(QWidget):
         qp.setRenderHint(QPainter.Antialiasing)
         qp.setRenderHint(QPainter.SmoothPixmapTransform)
         qp.fillRect(self.rect(), QColor(200, 204, 212))
-        vs = view_size(self.style)
+        vs = int(max(SIZE, 2 * (GLOBE_R + self.style.sphere_gap + 62)))
         k = self.width() / float(vs) * min(self.pct, 180) / 100.0 * 0.65 * (SIZE / 360.0)
         qp.translate(self.width() / 2.0, self.height() / 2.0)
         qp.scale(k, k)
         qp.translate(-vs / 2, -vs / 2)
         c = QPointF(vs / 2, vs / 2)
         self.theme.paint(qp, c, self.ring, 0, self.style)
+        grow = max(self.pct / 100.0, LABEL_MIN) / (self.pct / 100.0)
+        if grow > 1.0001:
+            qp.translate(c)
+            qp.scale(grow, grow)
+            qp.translate(-c.x(), -c.y())
         draw_labels(qp, c, self.ring, 0.0, self.style)
         qp.end()
 
@@ -3639,24 +3856,22 @@ class SettingsWindow(QWidget):
             self.undo_shortcuts.append(sc)
 
     def fit_to_screen(self, tabs, main):
-        """On a screen too small for the whole window (e.g. 1366x768) the tabs scroll instead,
-        so that Save && apply and Close to tray stay in view. A big screen is left as it was."""
+        """The tabs always sit in a scroll area, so a bigger system font (even one changed while
+        the window is open) cannot push Save && apply off the screen or stop resizing."""
         from PyQt5.QtWidgets import QFrame, QScrollArea
-        scr = QApplication.primaryScreen()
-        if scr is None:
-            return
-        avail = scr.availableGeometry()
-        max_w, max_h = avail.width() - 12, avail.height() - 48      # room for the title bar and frame
-        need = self.minimumSizeHint()
-        if need.width() <= max_w and need.height() <= max_h:
-            return
+        need = self.minimumSizeHint()                # taken before the tabs can shrink
         main.removeWidget(tabs)
         sa = QScrollArea()
         sa.setWidgetResizable(True)
         sa.setFrameShape(QFrame.NoFrame)
         sa.setWidget(tabs)
         main.insertWidget(0, sa, 1)
-        self.resize(min(need.width(), max_w), min(need.height(), max_h))
+        scr = QApplication.primaryScreen()
+        if scr is None:
+            return
+        avail = scr.availableGeometry()
+        self.resize(min(max(need.width() + 4, 900), avail.width() - 12),
+                    min(max(need.height() + 4, 720), avail.height() - 48))
 
     def is_dark_now(self):
         if self.ui_dark is not None:
@@ -4156,7 +4371,7 @@ class SettingsWindow(QWidget):
         sph_lay.addLayout(drow)
         self.sl_sphere_t, prow = self.make_transp(cfg.get("sphere_transparency", 0),
                                                   "0% = solid block, 100% = invisible", 130)
-        prow.insertWidget(0, QLabel("Transparency:"))
+        prow.insertWidget(0, QLabel("Sphere transparency:"))
         sph_lay.addLayout(prow)
         self.rb_font_white = QRadioButton("White")
         self.rb_font_dark = QRadioButton("Dark")
@@ -4169,12 +4384,18 @@ class SettingsWindow(QWidget):
         frow.addWidget(QLabel("Font color:"))
         frow.addWidget(self.rb_font_white)
         frow.addWidget(self.rb_font_dark)
-        frow.addSpacing(40)
+        frow.addSpacing(12)
         self.ck_spot = QCheckBox("Spotlight")
         self.ck_spot.setChecked(bool(cfg.get("sphere_spotlight", True)))
         self.ck_spot.setToolTip("Ticked = soft glowing edge on the spheres; unticked = plain crisp spheres")
         self.ck_spot.toggled.connect(lambda _c: self.update_preview())
         frow.addWidget(self.ck_spot)
+        frow.addSpacing(12)
+        self.ck_follow = QCheckBox("Follow system font")
+        self.ck_follow.setChecked(bool(cfg.get("follow_system_font", False)))
+        self.ck_follow.setToolTip("Use the system font and size on the spheres (with colour emoji)")
+        self.ck_follow.toggled.connect(lambda _c: self.update_preview())
+        frow.addWidget(self.ck_follow)
         frow.addStretch(1)
         sph_lay.addLayout(frow)
         left.addWidget(sph_box)
@@ -4432,23 +4653,28 @@ class SettingsWindow(QWidget):
             == QMessageBox.StandardButton.Yes
 
     def save_theme_file(self):
-        name, ok = QInputDialog.getText(self, "Save theme", "Theme name:", text=self.theme_name)
+        ext = "cktheme" if self.schedule else "json"
+        title = "Save " + ext
+        name, ok = QInputDialog.getText(self, title, "Theme name:", text=self.theme_name)
         if not ok or not name.strip():
             return
         self.theme_name = name.strip()
         slug = re.sub(r"[^A-Za-z0-9_-]+", "-", self.theme_name).strip("-").lower() or "theme"
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save theme", os.path.join(os.path.expanduser("~"), slug + ".json"),
-            "Theme files (*.json)")
+            self, title, os.path.join(os.path.expanduser("~"), slug + "." + ext),
+            "Theme files (*.%s)" % ext)
         if not path:
             return
-        if not path.lower().endswith(".json"):
-            path += ".json"
+        base = path
+        for old in (".json", ".cktheme"):
+            if base.lower().endswith(old):
+                base = base[:-len(old)]
+                break
+        asked = path
+        path = base + "." + ext
         try:
-            if self.schedule:
-                path = path[:-5] + ".cktheme"
-                if not self.may_replace(path):
-                    return
+            if path != asked and not self.may_replace(path):
+                return
             write_package(path, self.theme_dict(self.theme_name))
         except OSError as ex:
             QMessageBox.warning(self, "ClickersKey", "Could not write the file:\n%s" % ex)
@@ -4606,6 +4832,7 @@ class SettingsWindow(QWidget):
                "stairs_color": self.stairs_base,
                "sphere_color": self.c_sphere.color.name(), "sphere_gap": self.sl_gap.value(),
                "sphere_spotlight": self.ck_spot.isChecked(),
+               "follow_system_font": self.ck_follow.isChecked(),
                "stairs_colors": {lb: cc.color.name() for lb, cc in self.stairs_widgets}}
         st = Style(cfg)
         st.tex = self.tex_pixmap
@@ -5233,6 +5460,7 @@ class SettingsWindow(QWidget):
                "stairs_colors": {lb: cc.color.name() for lb, cc in self.stairs_widgets},
                "toggle_key": self.ed_toggle.text().strip(),
                "stay_on_screen": self.ck_stay.isChecked(),
+               "follow_system_font": self.ck_follow.isChecked(),
                "middle_hold": self.ck_middle.isChecked() and self.act_button != 2,
                "chord_toggle": self.ck_chord.isChecked() and self.act_button != 2,
                "middle_hold_ms": self.sp_middle.value(),

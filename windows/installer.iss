@@ -1,6 +1,6 @@
 [Setup]
 AppName=Clicker's Key
-AppVersion=0.49.0
+AppVersion=0.50.7
 DefaultDirName={autopf}\ClickersKey
 DefaultGroupName=Clicker's Key
 OutputBaseFilename=ClickersKey-Setup
